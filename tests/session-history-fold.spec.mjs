@@ -18,7 +18,7 @@ test('inactive history scrolls inside the disclosure; pinned and opened sessions
       if (i === 0) prefs.workspaces[0].pinnedSessions = [path]
     }
     await writeFile(prefsFile, JSON.stringify(prefs))
-    app = await electron.launch({args:['.'], env:f.env})
+    app = await electron.launch({args:process.env.PI_DESKTOP_TEST_EXECUTABLE?[]:['.'], executablePath:process.env.PI_DESKTOP_TEST_EXECUTABLE, env:f.env})
     const page = await app.firstWindow(), toggle = page.getByRole('button', {name:'Other sessions 11'})
     await expect(toggle).toHaveAttribute('aria-expanded','false')
     await expect(page.locator('.session-link').filter({hasText:'History 0'})).toBeVisible()
@@ -38,5 +38,12 @@ test('inactive history scrolls inside the disclosure; pinned and opened sessions
     await page.locator('.history-fold').click()
     await expect(list).toHaveCount(0)
     await expect(page.locator('.session-link.selected')).toBeVisible()
-  } finally { if(app) await app.close(); await f.dispose() }
+  } finally {
+    if(app) {
+      // app.quit() otherwise waits for the native confirmation sheet in teardown.
+      await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().forEach(w=>w.destroy())).catch(()=>{})
+      await app.close().catch(()=>{})
+    }
+    await f.dispose()
+  }
 })

@@ -10,6 +10,7 @@ vi.mock('./TerminalView', () => ({ TerminalView: (props: any) => <section hidden
 </section> }))
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   vi.unstubAllGlobals()
 })
 
@@ -256,11 +257,54 @@ it('updates terminal indicators from native running and prompt-ready events even
   render(<App />)
   const ready = await screen.findByLabelText('Terminal ready')
   expect(ready.getAttribute('data-state')).toBe('ready')
+  expect(ready.querySelector('.terminal-progress-corner')).toBeNull()
+  expect(document.querySelector('.terminal-live-dot')).toBeNull()
   expect(document.querySelector('.terminal-link.selected')).toBeNull()
   act(() => publish({ type: 'desktop_terminal_sessions', terminals: [{ ...terminal, state: 'running', mode: 'direct' }] }))
   expect(screen.getByLabelText('Terminal running').getAttribute('data-state')).toBe('running')
+  expect(screen.getByLabelText('Terminal running').querySelector('.terminal-progress-corner')).not.toBeNull()
   act(() => publish({ type: 'desktop_terminal_sessions', terminals: [{ ...terminal }] }))
   expect(screen.getByLabelText('Terminal ready').getAttribute('data-state')).toBe('ready')
+})
+
+it('summarizes unmounted sessions from backend permissions and keeps toolbar actions reachable', async () => {
+  const open = setupSidebar()
+  let publish!: (event: any) => void
+  window.desktop.onEvent = listener => { publish = listener; return () => {} }
+  const live = [
+    { handle: 'idle', workspace: '/first', path: '/first/idle', status: 'active', pendingRequests: 0 },
+    { handle: 'busy', workspace: '/first', path: '/first/busy', status: 'working', pendingRequests: 0 },
+    { handle: 'permission', workspace: '/first', path: '/first/permission', status: 'working', pendingRequests: 2 },
+    { handle: 'closed', workspace: '/first', path: '/first/closed', status: 'inactive', pendingRequests: 0 },
+    { handle: 'other', workspace: '/second', path: '/second/other', status: 'active', pendingRequests: 0 },
+  ]
+  window.desktop.runningSessions = vi.fn(async () => live as any)
+  const terminal = { id: 'one', name: 'Shell', workspace: '/first', state: 'running', mode: 'direct' }
+  window.desktop.terminals = vi.fn(async () => [terminal] as any)
+  const view = render(<App />)
+  await screen.findByLabelText('Terminal running')
+  const first = screen.getByRole('button', { name: 'First' })
+  fireEvent.click(first)
+  const summary = within(first).getByRole('status')
+  expect(summary.getAttribute('aria-label')).toContain('1 session waiting for your response')
+  expect([...summary.querySelectorAll('.workspace-stat')].map(e => [e.getAttribute('data-status'), e.getAttribute('data-count')])).toEqual([
+    ['active', '1'], ['working', '1'], ['waiting', '1'], ['terminal', '1'],
+  ])
+  expect(open).not.toHaveBeenCalled()
+  expect(view.container.querySelector('.session-view')).toBeNull()
+  act(() => publish({ type: 'desktop_sessions_changed', sessions: live.map(s => ({ ...s, pendingRequests: 0 })) }))
+  expect(summary.querySelector('.is-waiting')).toBeNull()
+  expect(summary.querySelector('.is-working')?.getAttribute('data-count')).toBe('2')
+  act(() => publish({ type: 'desktop_terminal_sessions', terminals: [{ ...terminal, state: 'ready' }] }))
+  expect(summary.querySelector('.is-terminal')?.getAttribute('data-count')).toBe('1')
+  const more = screen.getByRole('button', { name: 'Workspace actions for First' })
+  fireEvent.click(more)
+  expect(screen.getAllByRole('menuitem').map(e => e.textContent)).toEqual(['Search sessions', 'Workspace information', 'New conversation', 'New terminal'])
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(document.activeElement).toBe(more)
+  fireEvent.click(more)
+  fireEvent.click(screen.getByRole('menuitem', { name: 'New conversation' }))
+  await waitFor(() => expect(open).toHaveBeenCalledWith('/first', undefined))
 })
 
 it('creates, renames, clears and closes a temporary terminal independently of AI sessions', async () => {

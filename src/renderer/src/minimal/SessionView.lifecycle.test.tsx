@@ -23,7 +23,6 @@ const common = {
   filesOpen: false,
   navigate: vi.fn(),
   changed: vi.fn(),
-  attention: vi.fn(),
 }
 it('keeps a replacement-process permission dialog received before clone finishes', async () => {
   let emit!: (r: PiRecord) => void

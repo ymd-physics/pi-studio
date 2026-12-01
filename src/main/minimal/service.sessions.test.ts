@@ -420,6 +420,58 @@ describe('DesktopService session pool', () => {
     expect(service.runningSessions()[0].status).toBe('active')
     await service.closeSession(a.handle)
   })
+  it('publishes backend permission counts while already running, including responses, expiry and stop', async () => {
+    const { service, dir, events } = await fixture()
+    const a = await service.open(dir)
+    const process = native.processes[0]
+    process.emit({ type: 'agent_start' })
+    const latest = () => events.filter(e => e.type === 'desktop_sessions_changed').at(-1).sessions[0]
+    expect(latest()).toMatchObject({ status: 'working', pendingRequests: 0 })
+    process.emit({ type: 'extension_ui_request', method: 'confirm', id: 'one' })
+    expect(latest()).toMatchObject({ status: 'working', pendingRequests: 1 })
+    process.emit({ type: 'extension_ui_request', method: 'input', id: 'two' })
+    expect(latest()).toMatchObject({ status: 'working', pendingRequests: 2 })
+    process.send.mockRejectedValueOnce(new Error('Write failed'))
+    await expect(service.respond({ desktopSession: a.handle, id: 'one', type: 'extension_ui_response' })).rejects.toThrow('Write failed')
+    expect(latest().pendingRequests).toBe(2)
+    for (const id of ['one', 'two']) await service.respond({ desktopSession: a.handle, id, type: 'extension_ui_response' })
+    expect(latest()).toMatchObject({ status: 'working', pendingRequests: 0 })
+    vi.useFakeTimers()
+    try {
+      process.emit({ type: 'extension_ui_request', method: 'confirm', id: 'expired', timeout: 100 })
+      expect(latest().pendingRequests).toBe(1)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(latest()).toMatchObject({ status: 'working', pendingRequests: 0 })
+    } finally { vi.useRealTimers() }
+    process.emit({ type: 'extension_ui_request', method: 'confirm', id: 'stop' })
+    process.emit({ type: 'desktop_error', message: 'Disconnected' })
+    expect(latest()).toMatchObject({ status: 'inactive', pendingRequests: 0 })
+    await service.shutdown()
+  })
+  it('projects one pending request per bubble session and advances it without duplicating the session', async () => {
+    const { service, dir } = await fixture()
+    const a = await service.open(dir), b = await service.open(dir)
+    const first = native.processes[0], second = native.processes[1]
+    first.emit({ type: 'extension_ui_request', method: 'confirm', id: 'one' })
+    first.emit({ type: 'extension_ui_request', method: 'confirm', id: 'two' })
+    second.emit({ type: 'extension_ui_request', method: 'input', id: 'other' })
+    const initial = service.bubbleState().sessions
+    expect(initial.map(s => s.handle)).toEqual([a.handle, b.handle])
+    expect(initial.filter(s => s.request)).toHaveLength(2)
+    expect(initial[0].request?.id).toBe('one')
+    await service.answerBubble({ handle: a.handle, epoch: initial[0].epoch, id: 'one', choice: 'confirm' })
+    const next = service.bubbleState().sessions
+    expect(next.map(s => s.handle)).toEqual([a.handle, b.handle])
+    expect(next.filter(s => s.request)).toHaveLength(2)
+    expect(next[0].request?.id).toBe('two')
+    await expect(service.answerBubble({ handle: a.handle, epoch: initial[0].epoch, id: 'one', choice: 'confirm' })).rejects.toThrow('expired')
+    await service.answerBubble({ handle: a.handle, epoch: next[0].epoch, id: 'two', choice: 'cancel' })
+    expect(service.bubbleState().sessions.filter(s => s.request)).toHaveLength(1)
+    await service.respond({ type: 'extension_ui_response', desktopSession: b.handle, id: 'other', value: 'done' })
+    await service.closeSession(a.handle)
+    expect(service.bubbleState().sessions.map(s => s.handle)).toEqual([b.handle])
+    await service.shutdown()
+  })
   it('does not serialize unrelated sessions behind a pending prompt', async () => {
     const { service, dir } = await fixture()
     const a = await service.open(dir),

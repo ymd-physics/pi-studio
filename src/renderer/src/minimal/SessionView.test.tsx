@@ -31,7 +31,6 @@ it('keeps the files icon and toggle behavior in the top-right button', () => {
     filesOpen: false,
     navigate: vi.fn(),
     changed: vi.fn(),
-    attention: vi.fn(),
   }
   const view = render(<SessionView {...props} />)
   const button = screen.getByRole('button', { name: 'Toggle files' })
@@ -51,7 +50,7 @@ it('clears handled-command busy state even when a custom message arrives during 
   const command = vi.fn(async (type) => type === 'get_commands' ? { commands: initial.commands } : { disposition: 'handled' })
   window.desktop = { command, onEvent: (fn: any) => { listener = fn; return () => {} },
     snapshot: vi.fn(() => new Promise(resolve => { resolveSnapshot = resolve })) } as any
-  render(<SessionView initial={initial} visible preferences={preferences} toggleSidebar={vi.fn()} toggleFiles={vi.fn()} filesOpen={false} navigate={vi.fn()} changed={vi.fn()} attention={vi.fn()} />)
+  render(<SessionView initial={initial} visible preferences={preferences} toggleSidebar={vi.fn()} toggleFiles={vi.fn()} filesOpen={false} navigate={vi.fn()} changed={vi.fn()} />)
   const input = screen.getByRole('textbox', { name: 'Message Pi' })
   fireEvent.change(input, { target: { value: '/notice' } })
   fireEvent.keyDown(input, { key: 'Enter' })
@@ -88,7 +87,6 @@ it('preserves the next draft when an in-flight send fails', async () => {
       filesOpen={false}
       navigate={vi.fn()}
       changed={vi.fn()}
-      attention={vi.fn()}
     />,
   )
   const input = screen.getByRole('textbox', { name: 'Message Pi' })
@@ -117,7 +115,6 @@ it('keeps drafts and permission answers bound to background sessions', async () 
     filesOpen: false,
     navigate: vi.fn(),
     changed: vi.fn(),
-    attention: vi.fn(),
   }
   const a = make('A'),
     b = make('B')
@@ -143,7 +140,7 @@ it('keeps drafts and permission answers bound to background sessions', async () 
     ),
   )
   expect(screen.queryByRole('dialog')).toBeNull()
-  expect(common.attention).toHaveBeenCalledWith('A', 1)
+  expect(respond).not.toHaveBeenCalled()
   act(() =>
     listeners.forEach((fn) =>
       fn({
@@ -155,8 +152,9 @@ it('keeps drafts and permission answers bound to background sessions', async () 
       }),
     ),
   )
-  expect(common.attention).toHaveBeenLastCalledWith('A', 2)
+  expect(screen.queryByRole('dialog')).toBeNull()
   view.rerender(views('A'))
+  expect(screen.getByRole('dialog', { name: 'Allow A?' })).toBeTruthy()
   expect((screen.getByRole('textbox', { name: 'Message Pi' }) as HTMLTextAreaElement).value).toBe('draft A')
   fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
   expect(respond).toHaveBeenCalledWith({
@@ -165,9 +163,9 @@ it('keeps drafts and permission answers bound to background sessions', async () 
     id: 'same-id',
     confirmed: true,
   })
-  await waitFor(() => expect(common.attention).toHaveBeenLastCalledWith('A', 1))
+  await screen.findByRole('dialog', { name: 'Allow second A?' })
   fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
-  await waitFor(() => expect(common.attention).toHaveBeenLastCalledWith('A', 0))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   view.rerender(views('B'))
   expect((screen.getByRole('textbox', { name: 'Message Pi' }) as HTMLTextAreaElement).value).toBe('draft B')
   fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message Pi' }), { key: 'Enter' })
@@ -192,7 +190,6 @@ it('routes delayed discovery submission to its original handle after switching a
     filesOpen: false,
     navigate: vi.fn(),
     changed: vi.fn(),
-    attention: vi.fn(),
   }
   const view = render(<SessionView {...props} />)
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '/custom x' } })

@@ -45,7 +45,6 @@ it('closes the real lightbox without aborting a busy session, but still stops on
     filesOpen={false}
     navigate={vi.fn()}
     changed={vi.fn()}
-    attention={vi.fn()}
   />)
   await waitFor(() => expect(window.desktop.imageThumbnail).toHaveBeenCalled())
   expect(screen.getByRole('button', { name: 'Stop generation' })).toBeTruthy()

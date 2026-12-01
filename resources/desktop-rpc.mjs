@@ -24,6 +24,66 @@ export function compactionPolicyOverride(bundledPath) {
   }
 }
 
+/** Keep abort/queue recall authoritative across native asynchronous input preflight. */
+export function bindCancellationFence(session) {
+  let revision = 0, barrier = Promise.resolve()
+  const pending = new Set()
+  const abort = session.abort.bind(session)
+  const clearQueue = session.clearQueue.bind(session)
+  const invalidate = () => {
+    revision++
+    // New-generation input must not race a cancelled handler's late enqueue
+    // and cleanup. Already accepted model runs do not block ordinary steering.
+    barrier = Promise.all([...pending].filter(input => input.preparing).map(input => input.done))
+  }
+  session.abort = (...args) => { invalidate(); return abort(...args) }
+  session.clearQueue = (...args) => { invalidate(); return clearQueue(...args) }
+  for (const method of ['prompt', 'steer', 'followUp']) {
+    const submit = session[method].bind(session)
+    session[method] = async (...args) => {
+      const submitted = revision, ready = barrier
+      let finish, acknowledged = false
+      const input = { preparing: true, done: new Promise(resolve => { finish = resolve }) }
+      pending.add(input)
+      try {
+        await ready
+        if (submitted !== revision) {
+          if (method === 'prompt') { acknowledged = true; args[1]?.preflightResult?.('handled') }
+          return method === 'prompt' ? undefined : 'handled'
+        }
+        if (method === 'prompt') {
+          const options = args[1]
+          args[1] = { ...options, preflightResult: (disposition) => {
+            acknowledged = true
+            if (submitted !== revision) {
+              if (disposition === 'queued') clearQueue()
+              if (disposition === 'started') {
+                // Called after native run admission but BEFORE agent.prompt().
+                // Set Pi's abort flag synchronously; awaiting idle here deadlocks.
+                void abort().catch(error => console.error('Could not cancel superseded prompt:', error))
+              }
+            } else input.preparing = false
+            options?.preflightResult?.(disposition)
+          } }
+        }
+        const disposition = await submit(...args)
+        if (method !== 'prompt' && submitted !== revision && disposition === 'queued') clearQueue()
+        return disposition
+      } catch (error) {
+        if (submitted === revision || acknowledged) throw error
+        // A cancelled auth/input check may reject after abort was acknowledged.
+        // Consume that obsolete rejection instead of reporting a new failure.
+        if (method === 'prompt') args[1]?.preflightResult?.('handled')
+        else clearQueue()
+        return method === 'prompt' ? undefined : 'handled'
+      } finally {
+        pending.delete(input)
+        finish()
+      }
+    }
+  }
+}
+
 export async function startDesktopRpc(sdkPath, sessionFile) {
   if (!sdkPath || !sessionFile) throw new Error('Expected installed Pi SDK path and session file')
   const dist = dirname(resolve(sdkPath))
@@ -92,16 +152,14 @@ export async function startDesktopRpc(sdkPath, sessionFile) {
     const scopedModels = patterns?.length
       ? await resolveModelScope(patterns, services.modelRuntime, { signal: AbortSignal.timeout(15_000) })
       : []
-    return {
-      ...(await sdk.createAgentSessionFromServices({
-        services,
-        sessionManager,
-        sessionStartEvent,
-        scopedModels,
-      })),
+    const created = await sdk.createAgentSessionFromServices({
       services,
-      diagnostics,
-    }
+      sessionManager,
+      sessionStartEvent,
+      scopedModels,
+    })
+    bindCancellationFence(created.session)
+    return { ...created, services, diagnostics }
   }
   const runtime = await sdk.createAgentSessionRuntime(createRuntime, {
     cwd: sessionManager.getCwd(),

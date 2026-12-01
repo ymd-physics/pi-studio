@@ -38,7 +38,6 @@ export function SessionView({
   filesOpen,
   navigate,
   changed,
-  attention,
 }: {
   initial: Snapshot
   visible: boolean
@@ -53,7 +52,6 @@ export function SessionView({
   filesOpen: boolean
   navigate: (workspace: string, path?: string) => Promise<void>
   changed: (snapshot: Snapshot) => void
-  attention: (handle: string, pendingRequests: number) => void
 }) {
   const t = useUiText()
   const handle = initial.handle
@@ -434,10 +432,6 @@ export function SessionView({
       void refreshContext().catch(() => {})
     }
   }, [visible, extensionTitle])
-  useEffect(() => {
-    attention(handle, dialogs.length)
-    return () => attention(handle, 0)
-  }, [handle, dialogs.length, attention])
   // Expiry is session-scoped even while the view is hidden.
   useEffect(() => {
     const timed = dialogs.filter((d) => typeof d.timeout === 'number')

@@ -54,6 +54,8 @@ export interface RunningSession {
   workspace: string
   path: string
   status: SessionStatus
+  /** Backend-owned count, independent of mounted conversation views. */
+  pendingRequests?: number
 }
 export interface SessionInfo {
   conversationAt?: number

@@ -257,6 +257,7 @@ export class DesktopService {
       workspace: s.snapshot.workspace,
       path: s.snapshot.state.sessionFile,
       status: this.status(s),
+      pendingRequests: s.pendingDialogs.size,
     }))
   }
   bubbleState(): BubbleState {
@@ -478,6 +479,7 @@ export class DesktopService {
       (record) => {
         if (session.epoch !== epoch || this.pool.get(session.handle) !== session) return
         const previousStatus = this.status(session)
+        const previousRequests = session.pendingDialogs.size
         const tagged: PiRecord = {
           ...record,
           type: record.type.replace(/^auto_compaction_/, 'compaction_'),
@@ -548,7 +550,7 @@ export class DesktopService {
           })
         }
         this.event(tagged)
-        if (this.status(session) !== previousStatus) this.changed(session)
+        if (this.status(session) !== previousStatus || session.pendingDialogs.size !== previousRequests) this.changed(session)
       },
     )
     await this.refresh(session)

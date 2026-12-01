@@ -3,6 +3,8 @@ import { resolveTheme } from '../../../../packages/shared/themes'
 import { SessionHistoryList } from './SessionHistoryList'
 import { PinMark } from './PinMark'
 import { WorkspaceIcon } from './WorkspaceIcon'
+import { WorkspaceStatusSummary, workspaceStatusCounts } from './WorkspaceStatusSummary'
+import { TerminalStatusIcon, TerminalWindowIcon } from './TerminalStatusIcon'
 import { LanguageContext } from './language'
 import { uiText } from '../../../../packages/shared/language'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -25,6 +27,7 @@ import {
   Terminal,
   Trash2,
   Power,
+  MoreHorizontal,
 } from 'lucide-react'
 import type {
   DesktopAPI,
@@ -74,7 +77,6 @@ export function App() {
   const [selected, setSelected] = useState<string>()
   const [running, setRunning] = useState<RunningSession[]>([])
   const [usage, setUsage] = useState<CodexUsageSnapshot>()
-  const [waiting, setWaiting] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(false)
   const [openingKind, setOpeningKind] = useState<'conversation' | 'terminal'>('conversation')
   const [error, setError] = useState('')
@@ -120,7 +122,7 @@ export function App() {
   const [context, setContext] = useState<Context>()
   const [sessionRename, setSessionRename] = useState<Pick<Context, 'workspace' | 'item'>>()
   const [action, setAction] = useState<SessionAction>()
-  const [creationMenu, setCreationMenu] = useState<{ workspace: string; x: number; y: number }>()
+  const [creationMenu, setCreationMenu] = useState<{ workspace: string; x: number; y: number; allActions?: boolean }>()
   const [terminalContext, setTerminalContext] = useState<{ id: string; x: number; y: number }>()
   const [terminalRename, setTerminalRename] = useState<TerminalInfo>()
   const [terminalAction, setTerminalAction] = useState<{ id: string; name: 'clear'; sequence: number }>()
@@ -206,11 +208,6 @@ export function App() {
       void refreshSessions(true).catch(showError)
     },
     [refreshSessions, showError],
-  )
-  const attention = useCallback(
-    (handle: string, value: number) =>
-      setWaiting((old) => (old[handle] === value ? old : { ...old, [handle]: value })),
-    [],
   )
   const navigate = useCallback(
     async (workspace: string, path?: string): Promise<Snapshot | undefined> => {
@@ -490,17 +487,18 @@ export function App() {
           <nav aria-label={t("Workspaces and sessions")} className="workspace-list">
             {sortedWorkspaces.map((workspace) => {
               const items = sessions[workspace.path] || []
-              const openPaths = new Set(running.filter(r => r.workspace === workspace.path).map(r => r.path))
+              const liveSessions = running.filter(r => r.workspace === workspace.path)
+              const terminals = terminalSessions.filter(terminal => terminal.workspace === workspace.path)
+              const folded = collapsed.includes(workspace.path)
+              const counts = workspaceStatusCounts(liveSessions, terminals.length)
+              const hasSummary = folded && Object.values(counts).some(Boolean)
+              const openPaths = new Set(liveSessions.map(r => r.path))
               const visible = (s: SessionInfo) => items.length <= 3 || !!s.pinned || s.path === selectedPath || openPaths.has(s.path)
               const history = items.filter(s => !visible(s)).sort((a,b) => (openedAt[b.path] || 0) - (openedAt[a.path] || 0))
               const expanded = !!expandedHistory[workspace.path]
-              const waitingSessions = running.filter(
-                (live) => live.workspace === workspace.path && (waiting[live.handle] || 0) > 0,
-              ).length
-              const waitingLabel = t(waitingSessions === 1 ? '{count} session waiting for your response' : '{count} sessions waiting for your response', { count: waitingSessions })
               const renderSession = (item: SessionInfo) => {
                 const live = running.find((r) => r.path === item.path && r.workspace === workspace.path)
-                const pendingRequests = live ? waiting[live.handle] || 0 : 0
+                const pendingRequests = live?.pendingRequests || 0
                 const status = pendingRequests > 0 ? 'waiting' : live?.status || 'inactive'
                 const name = item.name || item.firstMessage || t('Untitled conversation')
                 return (
@@ -543,7 +541,8 @@ export function App() {
                       ) : status === 'working' ? (
                         <LoaderCircle size={12} className="spin" />
                       ) : (
-                        <Circle size={9} fill="currentColor" strokeWidth={0} />
+                        // Lucide's circle fills 20/24 of its box: 10.8px draws a 9px dot.
+                        <Circle size={10.8} fill="currentColor" strokeWidth={0} />
                       )}
                     </span>
                     <span className="session-label">{name}</span>{item.pinned && <PinMark size={11} aria-label={t('Pinned session')} style={{flexShrink:0, color:'var(--muted)'}}/>}
@@ -551,7 +550,7 @@ export function App() {
                 )
               }
               return (
-                <section key={workspace.path} className="workspace">
+                <section key={workspace.path} className={`workspace ${hasSummary ? 'has-summary' : ''}`}>
                   <div
                     className={`workspace-heading ${dropWorkspace === workspace.path ? 'drag-over' : ''}`}
                     onDragOver={(e) => {
@@ -583,23 +582,27 @@ export function App() {
                     <button
                       disabled={loading}
                       title={workspace.path}
-                      aria-expanded={!collapsed.includes(workspace.path)}
+                      aria-expanded={!folded}
+                      aria-label={workspace.name}
                       onClick={() => toggleWorkspace(workspace.path)}
                     >
-                      <WorkspaceIcon name={collapsed.includes(workspace.path) ? 'closed' : 'open'} live={running.some(r => r.workspace === workspace.path && r.status !== 'inactive')} />
-                      <span>{workspace.name}</span>{workspace.pinned && <PinMark size={11} aria-label={t('Pinned workspace')} style={{flexShrink:0, color:'var(--muted)'}}/>}
+                      <WorkspaceIcon name={folded ? 'closed' : 'open'} live={liveSessions.some(r => r.status !== 'inactive')} />
+                      <span className="workspace-name">{workspace.name}</span>{workspace.pinned && <PinMark size={11} aria-label={t('Pinned workspace')} style={{flexShrink:0, color:'var(--muted)'}}/>}
+                      {hasSummary && <WorkspaceStatusSummary counts={counts} />}
                     </button>
-                    {waitingSessions > 0 && collapsed.includes(workspace.path) && (
-                      <span
-                        className="workspace-attention"
-                        role="status"
-                        aria-label={waitingLabel}
-                        title={waitingLabel}
-                      >
-                        <MessageCircleMore size={13} aria-hidden="true" />
-                        {waitingSessions}
-                      </span>
-                    )}
+                    <button className="icon-button workspace-overflow-action" disabled={loading}
+                      aria-label={t('Workspace actions for {name}', { name: workspace.name })} title={t('Workspace actions')}
+                      aria-haspopup="menu" aria-expanded={creationMenu?.workspace === workspace.path && !!creationMenu.allActions}
+                      onClick={(event) => {
+                        const rect = event.currentTarget.getBoundingClientRect()
+                        menuFocus.current = event.currentTarget
+                        setContext(undefined); setTerminalContext(undefined)
+                        setCreationMenu(old => old?.workspace === workspace.path && old.allActions ? undefined : {
+                          workspace: workspace.path, allActions: true,
+                          x: Math.max(8, Math.min(rect.right - 230, window.innerWidth - 238)),
+                          y: Math.max(8, Math.min(rect.bottom + 5, window.innerHeight - 225)),
+                        })
+                      }}><MoreHorizontal size={14} /></button>
                     <button className="icon-button workspace-secondary-action" title={t('Search sessions in {name}', { name: workspace.name })}
                       aria-label={t('Search sessions in {name}', { name: workspace.name })} onClick={() => setWorkspaceSearch(workspace)}><Search size={14} /></button>
                     <button
@@ -638,7 +641,7 @@ export function App() {
                     </button>
                     {expanded && <SessionHistoryList>{history.map(renderSession)}</SessionHistoryList>}
                   </>}
-                  {!collapsed.includes(workspace.path) && terminalSessions.filter((terminal) => terminal.workspace === workspace.path).map((terminal) => (
+                  {!folded && terminals.map((terminal) => (
                     <button key={`terminal:${terminal.id}`} className={`session-link terminal-link ${selectedTerminal?.id === terminal.id ? 'selected' : ''}`}
                       data-terminal-id={terminal.id} aria-current={selectedTerminal?.id === terminal.id ? 'page' : undefined}
                       aria-haspopup="menu" title={`${terminal.name} · ${t(terminal.state)}`} disabled={loading}
@@ -652,8 +655,7 @@ export function App() {
                         setContext(undefined); setCreationMenu(undefined)
                         setTerminalContext({ id: terminal.id, x: Math.min(rect.right, window.innerWidth - 238), y: Math.min(rect.top, window.innerHeight - 155) })
                       }}>
-                      <Terminal size={13} aria-hidden="true" /><span className="session-label">{terminal.name}</span>
-                      <span className="terminal-live-dot" data-state={terminal.state} aria-label={t('Terminal {name}', { name: t(terminal.state) })} />
+                      <TerminalStatusIcon state={terminal.state} /><span className="session-label">{terminal.name}</span>
                     </button>
                   ))}
                   {!collapsed.includes(workspace.path) && !sessions[workspace.path]?.length && !terminalSessions.some((terminal) => terminal.workspace === workspace.path) && (
@@ -721,7 +723,6 @@ export function App() {
                     await navigate(workspace, path)
                   }}
                   changed={changed}
-                  attention={attention}
                 />
               ))}
             {preferences && terminalSessions.map((terminal) => <TerminalView key={`terminal:${terminal.id}`} info={terminal}
@@ -833,10 +834,15 @@ export function App() {
         </div>
       )}
       {creationMenu && <div id="workspace-creation-menu" className="menu session-context-menu workspace-creation-menu" role="menu"
-        aria-label={t("New workspace session")} style={{ left: creationMenu.x, top: creationMenu.y }}
+        aria-label={t(creationMenu.allActions ? 'Workspace actions' : 'New workspace session')} style={{ left: creationMenu.x, top: creationMenu.y }}
         onPointerDown={(event) => event.stopPropagation()} onKeyDown={menuNavigation}>
+        {creationMenu.allActions && <>
+          <button role="menuitem" onClick={() => { setWorkspaceSearch(preferences?.workspaces.find(w => w.path === creationMenu.workspace)); setCreationMenu(undefined) }}><Search size={14} />{t('Search sessions')}</button>
+          <button role="menuitem" onClick={() => { setWorkspaceInfo(preferences?.workspaces.find(w => w.path === creationMenu.workspace)); setCreationMenu(undefined) }}><WorkspaceIcon name="info" />{t('Workspace information')}</button>
+          <div role="separator" className="menu-separator" />
+        </>}
         <button role="menuitem" onClick={() => void navigate(creationMenu.workspace)}><MessageCircleMore size={14} />{t("New conversation")}</button>
-        <button role="menuitem" onClick={() => void createTerminal(creationMenu.workspace)}><Terminal size={14} />{t("New terminal")}</button>
+        <button role="menuitem" onClick={() => void createTerminal(creationMenu.workspace)}><TerminalWindowIcon size={14} />{t("New terminal")}</button>
       </div>}
       {terminalContext && <div id="terminal-actions-menu" className="menu session-context-menu terminal-actions-menu" role="menu"
         aria-label={t("Terminal actions")} style={{ left: Math.max(8, terminalContext.x), top: Math.max(8, terminalContext.y) }}

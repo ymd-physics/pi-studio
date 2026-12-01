@@ -30,6 +30,11 @@ export async function createFixture({ completion, beforeFinalChunk } = {}) {
     let delta,
       reason = 'stop'
     const override = completion?.(body)
+    if (override?.error) {
+      res.writeHead(500, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: override.error, type: 'server_error' } }))
+      return
+    }
     if (override) {
       delta = override.delta
       reason = override.reason || 'stop'

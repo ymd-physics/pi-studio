@@ -16,6 +16,8 @@
   --accent-soft: #eaf0fc;
   --error: #b93838;
   --attention: #aa680a;
+  --terminal-ink: #3e4856;
+  --terminal-face: #edf0f4;
   --shadow: 0 2px 16px #00000006, 0 0 0 1px #00000012;
   --modal-shadow: 0 24px 90px #00000022;
   --control-wash: color-mix(in srgb, var(--text) 7%, transparent);
@@ -87,6 +89,8 @@
   --accent-soft: #28344b;
   --error: #ff9999;
   --attention: #e9b35f;
+  --terminal-ink: #d9e0ea;
+  --terminal-face: #303641;
   --shadow: 0 2px 16px #00000015, 0 0 0 1px #ffffff14;
   --modal-shadow: 0 24px 90px #00000080;
   --control-wash: color-mix(in srgb, var(--text) 9%, transparent);
@@ -190,6 +194,7 @@ textarea {
   grid-template-columns: minmax(0, 1fr);
 }
 .sidebar {
+  container: sidebar / inline-size;
   position: relative;
   min-width: 0;
   display: flex;
@@ -268,11 +273,13 @@ textarea {
   padding: 0 5px;
 }
 .workspace {
+  --icon-backdrop: var(--sidebar);
   margin: 0 0 7px;
   padding: 2px 4px 3px;
   border-radius: 10px;
 }
 .workspace:has(.session-link[aria-current='page']) {
+  --icon-backdrop: var(--surface);
   background: var(--surface);
 }
 .workspace-heading {
@@ -290,12 +297,14 @@ textarea {
   font-weight: 640;
   text-align: left;
 }
-.workspace-heading span {
+.workspace-name {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .workspace-heading .icon-button {
+  flex-shrink: 0;
   width: 23px;
   height: 24px;
 }
@@ -303,8 +312,13 @@ textarea {
   opacity: 0;
 }
 .workspace-heading:hover .workspace-secondary-action,
-.workspace-secondary-action:focus-visible {
+.workspace-heading:focus-within .workspace-secondary-action {
   opacity: 1;
+}
+.workspace-overflow-action { display: none; }
+@container sidebar (max-width: 300px) {
+  .has-summary .workspace-secondary-action { display: none; }
+  .has-summary .workspace-overflow-action { display: grid; }
 }
 .session-link {
   display: flex;
@@ -335,12 +349,15 @@ textarea {
 }
 .history-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
 .session-link.selected {
+  --icon-backdrop: var(--accent-soft);
   color: var(--accent-text);
   background: var(--accent-soft);
 }
 .session-link.selected:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  --icon-backdrop: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  background: var(--icon-backdrop);
 }
+.terminal-link:hover:not(:disabled):not(.selected) { --icon-backdrop: var(--hover); }
 .no-sessions {
   color: var(--muted);
   font-size: 11px;
@@ -848,18 +865,30 @@ button.context-toggle:active {
 .session-status.is-waiting {
   color: var(--attention);
 }
-.workspace-heading .workspace-attention {
+.workspace-status-summary {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  margin: 0 4px;
-  padding: 2px 5px;
-  border-radius: 5px;
-  color: var(--attention);
-  background: color-mix(in srgb, var(--attention) 10%, transparent);
-  font-size: 10px;
+  gap: 5px;
+  margin-left: 3px;
+  padding: 0 3px;
+  font-size: 10.5px;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
+}
+.workspace-stat { display: inline-flex; align-items: center; gap: 3px; min-width: 16px; font-weight: 550; white-space: nowrap; }
+.workspace-stat > span:first-child { display: inline-flex; align-items: center; }
+.workspace-stat > span:last-child { color: var(--secondary); }
+.workspace-stat.is-active { color: #559c72; }
+.workspace-stat.is-working { color: var(--accent); }
+.workspace-stat.is-waiting { color: var(--attention); padding: 1px 4px; margin: 0 -4px; border-radius: 4px; background: color-mix(in srgb, var(--attention) 10%, transparent); }
+.workspace-stat.is-waiting > span:last-child { color: inherit; }
+.status-dot { width: 7px; height: 7px; margin: 0 1px; border-radius: 50%; background: currentColor; }
+@container sidebar (max-width: 210px) {
+  .has-summary .workspace-heading > button:first-child { gap: 4px; padding-inline: 2px; }
+  .has-summary .workspace-status-summary { gap: 3px; margin-left: 0; padding: 0; }
+  .has-summary .workspace-stat { gap: 2px; min-width: 0; }
+  .has-summary .workspace-overflow-action { width: 20px; padding: 2px; }
 }
 .session-context-menu.menu {
   position: fixed;

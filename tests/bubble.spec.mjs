@@ -21,6 +21,13 @@ test('bubble hides Studio, stays on top and routes the live request once',async(
     await bubble.locator('.orb').hover();await bubble.waitForTimeout(400);await expect(bubble.locator('aside')).toHaveCount(0)
     await bubble.locator('.orb').click();await expect(bubble.locator('aside')).toBeVisible();expect(await bubble.evaluate(()=>window.firstPanelClear)).toBe(true)
     await bubble.mouse.move(1,1);await bubble.waitForTimeout(400);await expect(bubble.locator('aside')).toBeVisible()
+    const dotDiameter=await bubble.locator('.title .dot').first().evaluate(svg=>Number(svg.getAttribute('width'))*Number(svg.querySelector('circle').getAttribute('r'))*2/24)
+    expect(dotDiameter).toBe(10)
+    for(const mode of ['light','dark']){
+      await bubble.evaluate(mode=>document.documentElement.dataset.mode=mode,mode)
+      await bubble.locator('aside').screenshot({path:`test-results/bubble-status-${mode}.png`})
+      await expect(bubble.locator('.orb')).toHaveCSS('width','84px')
+    }
     // The transparent native-window gutter is outside both interactive surfaces.
     await bubble.mouse.click(1,1);await expect(bubble.locator('aside')).toHaveCount(0)
     await bubble.locator('.orb').click();await expect(bubble.locator('aside')).toBeVisible()
