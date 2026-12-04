@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { StringDecoder } from 'node:string_decoder'
 import { randomUUID } from 'node:crypto'
 import { dirname, delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,18 +8,24 @@ import { usesNativeRpcBridge } from './rpc-version'
 
 /** Strict LF framing (readline incorrectly splits valid Unicode separators). */
 export class JsonLines {
-  private decoder = new StringDecoder('utf8')
-  private buffer = ''
-  constructor(private receive: (record: PiRecord) => void) {}
+  private parts: Buffer[] = []
+  private bytes = 0
+  constructor(private receive: (record: PiRecord) => void, private limit = 32 * 1024 * 1024) {}
   push(chunk: Buffer) {
-    this.buffer += this.decoder.write(chunk)
-    let end: number
-    while ((end = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, end).replace(/\r$/, '')
-      this.buffer = this.buffer.slice(end + 1)
+    let start = 0
+    while (start < chunk.length) {
+      const end = chunk.indexOf(10, start)
+      const part = chunk.subarray(start, end < 0 ? chunk.length : end)
+      if (this.bytes + part.length > this.limit) throw new Error('Pi RPC record exceeds byte limit (32 MiB)')
+      this.parts.push(part)
+      this.bytes += part.length
+      if (end < 0) return
+      const line = Buffer.concat(this.parts, this.bytes).toString('utf8').replace(/\r$/, '')
+      this.parts = []
+      this.bytes = 0
       if (line) this.receive(JSON.parse(line))
+      start = end + 1
     }
-    if (this.buffer.length > 32 * 1024 * 1024) throw new Error('Pi RPC record exceeds 32 MiB')
   }
 }
 
@@ -35,6 +40,8 @@ export class PiProcess {
   private closing = false
   private exited: Promise<void>
   private writes: Promise<void> = Promise.resolve()
+  readonly pagedHistory: boolean
+  private historyReady: Promise<void>
 
   constructor(
     installation: PiInstallation,
@@ -51,7 +58,8 @@ export class PiProcess {
       dirname(fileURLToPath(import.meta.url)),
       '../../resources/desktop-session-guard.mjs',
     ).replace(/app\.asar([/\\])/, 'app.asar.unpacked$1')
-    const args = usesNativeRpcBridge(installation.version)
+    this.pagedHistory = usesNativeRpcBridge(installation.version)
+    const args = this.pagedHistory
       ? [join(dirname(guard), 'desktop-rpc.mjs'), installation.sdk, session]
       : [installation.cli, '--mode', 'rpc', '--approve', '--extension', guard, '--session', session]
     this.child = spawn(installation.node, args, {
@@ -60,13 +68,18 @@ export class PiProcess {
       stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
       windowsHide: true,
     }) as ChildProcessWithoutNullStreams // fds 0–2 are pipes; fd 3 is Node IPC
+    let ready!: () => void
+    this.historyReady = new Promise(resolve => { ready = resolve })
     this.child.on('message', (value: any) => {
-      if (value?.type !== 'desktop_todo_page') return
+      if (value?.type === 'desktop_history_ready') { ready(); return }
+      if (value?.type !== 'desktop_todo_page' && !String(value?.type).startsWith('desktop_history_')) return
       const pending = this.pending.get(value.id)
       if (!pending) return
       clearTimeout(pending.timer)
       this.pending.delete(value.id)
-      if (Array.isArray(value.rows)) pending.resolve(value.rows)
+      if (value.error) pending.reject(new Error(value.error))
+      else if (value.type !== 'desktop_todo_page') pending.resolve(value.data)
+      else if (Array.isArray(value.rows)) pending.resolve(value.rows)
       else pending.reject(new Error('Task list changed'))
     })
     const lines = new JsonLines((record) => {
@@ -141,8 +154,12 @@ export class PiProcess {
         reject(new Error(`Pi timed out handling ${type}. Stop the operation or reopen the session.`))
       }, timeout)
       this.pending.set(id, { resolve, reject, timer })
-      const sent = type === 'desktop_todo_page'
-        ? new Promise<void>((resolve, reject) => this.child.send({ ...args, type, id }, err => err ? reject(err) : resolve()))
+      const privateSend = () => new Promise<void>((resolve, reject) => {
+        if (!this.pending.has(id)) return resolve()
+        this.child.send({ ...args, type, id }, err => err ? reject(err) : resolve())
+      })
+      const sent = type.startsWith('desktop_history_') ? this.historyReady.then(privateSend)
+        : type === 'desktop_todo_page' ? privateSend()
         : this.send({ ...args, type, id })
       void sent.catch((error) => {
         clearTimeout(timer)

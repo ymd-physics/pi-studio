@@ -36,7 +36,7 @@ for(const midstream of [true,false]) test('hidden conversation catches up '+(mid
     await page.evaluate(h=>{window.finished=window.desktop.command('prompt',{message:'stream check'},h)},handle);await received
     if(!midstream){release();await page.evaluate(()=>window.finished);await expect.poll(()=>bubble.evaluate(async()=>(await window.bubble.state()).sessions[0].status)).toBe('active')}
     expect(await page.locator('.conversation').allTextContents()).not.toEqual(expect.arrayContaining([expect.stringContaining('chunk0;')]))
-    await bubble.locator('.orb').click();await bubble.getByRole('button',{name:'Return to Studio'}).click()
+    await bubble.getByRole('button',{name:'Return to Studio'}).click()
     const expected=Array.from({length:64},(_,i)=>`chunk${i};`).join('');await expect(page.locator('.conversation')).toContainText(expected)
     release();await expect(page.locator('.conversation')).toContainText(expected+'final-sentinel')
     expect((await page.locator('.conversation').innerText()).split('chunk0;')).toHaveLength(2)

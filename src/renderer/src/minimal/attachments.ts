@@ -28,7 +28,7 @@ export interface UserMessageView {
 export type ToolImage = MessageImage
 
 export function isImageBlock(block: ContentBlock): boolean {
-  return block.type === 'image' && typeof block.data === 'string' && block.data.length > 0
+  return block.type === 'image' && (!!block.desktopImage || (typeof block.data === 'string' && block.data.length > 0))
 }
 
 export function imageDataUrl(block: ContentBlock): string {
@@ -37,6 +37,7 @@ export function imageDataUrl(block: ContentBlock): string {
 }
 
 export function imageBytes(block: ContentBlock): number {
+  if (block.desktopImage) return block.desktopImage.bytes
   const data = block.data || ''
   const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
   return Math.max(0, Math.floor((data.length * 3) / 4) - padding)

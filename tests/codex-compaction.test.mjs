@@ -83,12 +83,13 @@ function harness() {
     },
   }
   extension.default(pi)
-  const compact = (signal = new AbortController().signal) =>
+  const compact = (signal = new AbortController().signal, reason = 'manual') =>
     handlers.get('session_before_compact')(
       {
         branchEntries: sessionManager.getBranch(),
         preparation: { firstKeptEntryId: sessionManager.getBranch()[0].id, tokensBefore: 120000 },
-        reason: 'manual',
+        reason,
+        willRetry: reason === 'overflow',
         signal,
       },
       ctx,
@@ -257,6 +258,219 @@ test('retry hints distinguish missing milliseconds from a real zero', () => {
     3000,
   )
 })
+const frame = (event) => `data: ${JSON.stringify(event)}\n\n`
+const checkpointEvent = {
+  type: 'response.output_item.done',
+  item: { type: 'compaction', encrypted_content: 'offline-checkpoint' },
+}
+const completedEvent = { type: 'response.completed', response: { usage: { output_tokens: 40 } } }
+const pending = Symbol('still pending')
+async function within(promise) {
+  let timer
+  try {
+    return await Promise.race([promise, new Promise(resolve => { timer = setTimeout(() => resolve(pending), 200) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+const flush = () => new Promise(resolve => setImmediate(resolve))
+function fakeDeadline(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const durations = []
+  t.mock.method(AbortSignal, 'timeout', milliseconds => {
+    durations.push(milliseconds)
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new DOMException('Deadline exceeded', 'TimeoutError')), milliseconds)
+    return controller.signal
+  })
+  return durations
+}
+function remote(fetchImpl, signal) {
+  return helper.callRemoteCompaction({
+    url: 'https://chatgpt.com/backend-api/codex/responses', headers: new Headers(), body: {}, model,
+    fetchImpl, signal,
+  })
+}
+
+for (const type of ['response.completed', 'response.done']) {
+  test(`${type} finishes without waiting for EOF or asynchronous stream cleanup`, async () => {
+    let controller, cancelled = 0
+    const body = new ReadableStream({
+      start(value) {
+        controller = value
+        value.enqueue(new TextEncoder().encode(frame(checkpointEvent) + frame({ ...completedEvent, type })))
+        // Deliberately no close: an SSE connection can outlive the logical response.
+      },
+      cancel() { cancelled++; return new Promise(() => {}) },
+    })
+    const operation = remote(async () => new Response(body))
+    try {
+      const result = await within(operation)
+      assert.notEqual(result, pending, 'A terminal SSE event must not wait for connection close')
+      assert.deepEqual(result.compactionItem, checkpointEvent.item)
+      assert.equal(result.usage.output, 40)
+      assert.equal(cancelled, 1)
+      assert.equal(body.locked, false)
+    } finally {
+      if (!cancelled) controller.close()
+    }
+  })
+}
+
+test('HTTP error cleanup cannot mask the refusal by waiting for connection close', async () => {
+  let cancelled = 0
+  const body = new ReadableStream({ cancel() { cancelled++; return new Promise(() => {}) } })
+  const result = await within(remote(async () => new Response(body, { status: 401 })).catch(error => error))
+  assert.notEqual(result, pending)
+  assert.match(result.message, /HTTP 401/)
+  assert.equal(cancelled, 1)
+})
+
+test('ignores post-terminal bytes, even in the same network chunk', async () => {
+  let calls = 0
+  const result = await remote(async () => {
+    calls++
+    return new Response(frame(checkpointEvent) + frame(completedEvent) + 'data: not JSON\n\n')
+  })
+  assert.equal(calls, 1)
+  assert.deepEqual(result.compactionItem, checkpointEvent.item)
+})
+
+for (const reason of ['manual', 'threshold', 'overflow']) {
+  test(`${reason} compaction accepts a result at 145 seconds within one 300-second budget`, async t => {
+    const durations = fakeDeadline(t), h = harness()
+    let calls = 0
+    t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+      calls++
+      return new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+          setTimeout(() => {
+            if (signal.aborted) return
+            controller.enqueue(new TextEncoder().encode(frame(checkpointEvent) + frame(completedEvent)))
+            controller.close()
+          }, 145_000)
+        },
+      }))
+    })
+    const operation = h.compact(undefined, reason)
+    await flush()
+    t.mock.timers.tick(145_000)
+    const result = await operation
+    assert.deepEqual(durations, [300_000])
+    assert.ok(result.compaction, JSON.stringify(h.notices))
+    assert.equal(calls, 1)
+    assert.deepEqual(h.notices, [])
+  })
+}
+
+test('user cancellation interrupts an idle response body without retrying', async () => {
+  const abort = new AbortController()
+  let controller, calls = 0, cancelled = 0
+  const body = new ReadableStream({ start(value) { controller = value }, cancel() { cancelled++ } })
+  const operation = remote(async () => { calls++; return new Response(body) }, abort.signal)
+  const rejected = operation.then(() => 'unexpected success', error => error)
+  await flush()
+  const reason = new Error('User stopped compaction')
+  abort.abort(reason)
+  try {
+    assert.equal(await within(rejected), reason)
+    assert.equal(calls, 1)
+    assert.equal(cancelled, 1)
+    assert.equal(body.locked, false)
+  } finally {
+    if (!cancelled) controller.close()
+  }
+})
+
+test('the 300-second limit bounds the whole operation, including retries and an idle body', async t => {
+  const durations = fakeDeadline(t)
+  let calls = 0, cancelled = 0, settled = false
+  const signals = []
+  const operation = remote(async (_url, { signal }) => {
+    signals.push(signal)
+    calls++
+    if (calls < 3) return new Response(null, { status: 503, headers: { 'retry-after-ms': '1000' } })
+    return new Response(new ReadableStream({ cancel() { cancelled++ } }))
+  })
+  const rejected = operation.catch(error => { settled = true; return error })
+  await flush()
+  for (let retry = 0; retry < 2; retry++) {
+    t.mock.timers.tick(1000)
+    await flush()
+  }
+  assert.equal(calls, 3)
+  assert.ok(signals.every(signal => signal === signals[0]))
+  t.mock.timers.tick(297_999)
+  await flush()
+  assert.equal(settled, false)
+  t.mock.timers.tick(1)
+  assert.equal((await rejected).name, 'TimeoutError')
+  assert.deepEqual(durations, [300_000])
+  assert.equal(calls, 3)
+  assert.equal(cancelled, 1)
+})
+
+test('cancelling a retry wait sends no additional request', async t => {
+  fakeDeadline(t)
+  const abort = new AbortController()
+  let calls = 0
+  const operation = remote(async () => {
+    calls++
+    return new Response(null, { status: 429, headers: { 'retry-after': '30' } })
+  }, abort.signal)
+  const rejected = operation.catch(error => error)
+  await flush()
+  abort.abort()
+  assert.equal((await rejected).name, 'AbortError')
+  t.mock.timers.tick(30_000)
+  assert.equal(calls, 1)
+})
+
+test('fragmented UTF-8 and CRLF frames preserve the encrypted item and final usage', async () => {
+  const item = { ...checkpointEvent.item, encrypted_content: '离线🧪checkpoint' }
+  const bytes = new TextEncoder().encode((
+    ': keepalive\n\n' + frame({ ...checkpointEvent, item }) + frame(completedEvent)
+  ).replaceAll('\n', '\r\n'))
+  let index = 0
+  const result = await remote(async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (index < bytes.length) controller.enqueue(bytes.slice(index, ++index))
+      else controller.close()
+    },
+  })))
+  assert.deepEqual(result.compactionItem, item)
+  assert.equal(result.usage.output, 40)
+})
+
+test('EOF can terminate the final SSE frame but never substitutes for a completion event', async t => {
+  fakeDeadline(t)
+  const valid = await remote(async () => new Response(frame(checkpointEvent) + frame(completedEvent).trimEnd()))
+  assert.deepEqual(valid.compactionItem, checkpointEvent.item)
+  let calls = 0
+  const operation = remote(async () => { calls++; return new Response(frame(checkpointEvent)) })
+  const rejected = operation.catch(error => error)
+  await flush()
+  for (const ms of [1000, 2000]) { t.mock.timers.tick(ms); await flush() }
+  assert.match((await rejected).message, /closed before response.completed/)
+  assert.equal(calls, 3)
+})
+
+for (const [wire, message] of [
+  [frame(completedEvent), /0 compaction items/],
+  [frame(checkpointEvent).repeat(2) + frame(completedEvent), /2 compaction items/],
+  [frame({ ...checkpointEvent, item: { type: 'compaction' } }) + frame(completedEvent), /without encrypted_content/],
+  [frame({ type: 'response.failed' }), /response.failed/],
+  [frame({ type: 'error', message: 'Offline remote refusal' }), /Offline remote refusal/],
+  ['data: not JSON\n\n', /malformed/],
+]) {
+  test(`invalid streams still fail closed without retrying: ${message}`, async () => {
+    let calls = 0
+    await assert.rejects(remote(async () => { calls++; return new Response(wire) }), message)
+    assert.equal(calls, 1)
+  })
+}
+
 test('bounded stream and malformed checkpoint fail closed', async () => {
   await assert.rejects(
     helper.callRemoteCompaction({

@@ -12,10 +12,6 @@ const terminal: TerminalTransport = {
   acknowledge: (id, sequence) => invoke('terminalAcknowledge', id, sequence),
   resize: (id, cols, rows) => invoke('terminalResize', id, cols, rows),
   write: (id, data) => invoke('terminalWrite', id, data),
-  submit: (id, buffer) => invoke('terminalSubmit', id, buffer),
-  complete: (id, buffer, cursor) => invoke('terminalComplete', id, buffer, cursor),
-  setMode: (id, mode, buffer, cursor) => invoke('terminalMode', id, mode, buffer, cursor),
-  interrupt: (id) => invoke('terminalInterrupt', id),
   onOutput: (listener) => onEvent((record) => {
     if (record.type === 'desktop_terminal_output') listener(record as unknown as Parameters<typeof listener>[0])
   }),

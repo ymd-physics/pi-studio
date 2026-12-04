@@ -44,9 +44,13 @@ test('local links, bounded image previews and actual native write/edit changes',
     await expect(input).toBeVisible()
     await input.fill('/show-links'); await input.press('Enter')
     const plot = page.getByRole('img', { name: 'Local plot', exact: true })
+    await expect(plot).toBeAttached()
+    // A handled slash command publishes message_start/end, then reconciles its
+    // native snapshot. Don't scroll a transient start node while it is replaced.
+    await expect(input).toBeEnabled()
     await page.locator('.markdown-image').first().scrollIntoViewIfNeeded()
     await expect(plot).toBeVisible()
-    expect(await plot.evaluate(el => el.naturalWidth)).toBe(320)
+    await expect(plot).toHaveJSProperty('naturalWidth', 320)
     expect(await app.evaluate(() => globalThis.linkPrompts.length)).toBe(0)
     await page.getByRole('link', { name: 'Relative PDF', exact: true }).click()
     expect(await app.evaluate(() => globalThis.openedFiles)).toEqual([])

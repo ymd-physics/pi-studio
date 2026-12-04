@@ -22,7 +22,8 @@ for (const existingPlugin of [false, true])
         const token='x.'+Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'test-account'}})).toString('base64url')+'.x';
         pi.registerProvider('openai-codex', {baseUrl:'https://chatgpt.com/backend-api', api:'openai-codex-responses', apiKey:token,
           models:[{id:'offline-codex',name:'Offline Codex',reasoning:true,input:['text'],contextWindow:200000,maxTokens:2000,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]});
-        let count=0;
+        let count=0, cancelled=0;
+        pi.registerCommand('offline-compaction-transport', {description:'Inspect offline transport cleanup',handler:async (_args,ctx)=>ctx.ui.notify('Compaction stream cancelled: '+cancelled,'info')});
         globalThis.fetch=async (url,options)=> {
           if (String(url).startsWith('http://127.0.0.1:')) return nativeFetch(url,options);
           if (String(url)!=='https://chatgpt.com/backend-api/codex/responses') throw new Error('Offline fixture blocked network');
@@ -30,7 +31,9 @@ for (const existingPlugin of [false, true])
           if(body.input.at(-1)?.type!=='compaction_trigger') throw new Error('Expected remote compaction trigger');
           if(++count>1) throw new Error('Duplicate compaction request');
           await new Promise(resolve=>setTimeout(resolve,700));
-          return new Response('data: '+JSON.stringify({type:'response.output_item.done',item:{type:'compaction',encrypted_content:'offline-encrypted-checkpoint'}})+'\\n\\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:6000,output_tokens:50}}})+'\\n\\n',{headers:{'content-type':'text/event-stream'}});
+          const data='data: '+JSON.stringify({type:'response.output_item.done',item:{type:'compaction',encrypted_content:'offline-encrypted-checkpoint'}})+'\\n\\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:6000,output_tokens:50}}})+'\\n\\n';
+          // Bundled transport must finish on the terminal event, not TCP EOF.
+          return new Response(${existingPlugin ? 'data' : `new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode(data))},cancel(){cancelled++}})`},{headers:{'content-type':'text/event-stream'}});
         };
         pi.on('before_provider_request',(event,ctx)=> {
           if(ctx.model?.provider!=='openai-codex') return;
@@ -80,6 +83,11 @@ for (const existingPlugin of [false, true])
       ).toBe('offline-encrypted-checkpoint')
       await page.locator('.compaction-notice.complete').scrollIntoViewIfNeeded()
       await page.screenshot({ path: `test-results/codex-compaction${existingPlugin ? '-plugin' : ''}.png` })
+      if (!existingPlugin) {
+        await input.fill('/offline-compaction-transport')
+        await input.press('Enter')
+        await expect(page.getByText('Compaction stream cancelled: 1')).toBeVisible()
+      }
       await input.fill('/reload')
       await input.press('Enter')
       await expect(page.getByText('Pi resources reloaded. Session history preserved.')).toBeVisible()

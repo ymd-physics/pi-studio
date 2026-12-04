@@ -15,6 +15,7 @@ export const RETAINED_USER_TOKEN_BUDGET = 64_000;
 
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const MAX_REMOTE_RETRIES = 2;
+const REMOTE_COMPACTION_TIMEOUT_MS = 300_000;
 
 export type JsonObject = Record<string, unknown>;
 export type ResponseItem = JsonObject & { type?: string };
@@ -603,7 +604,7 @@ async function delay(ms: number, signal?: AbortSignal): Promise<void> {
 	});
 }
 
-async function parseSseResponse(response: Response): Promise<{ item: ResponseItem; usage?: unknown }> {
+async function parseSseResponse(response: Response, signal: AbortSignal): Promise<{ item: ResponseItem; usage?: unknown }> {
 	if (!response.body) throw new Error("OpenAI Codex returned an empty compaction stream.");
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder();
@@ -649,26 +650,34 @@ async function parseSseResponse(response: Response): Promise<{ item: ResponseIte
 	};
 
 	let bytes = 0;
+	const cancel = () => { void reader.cancel().catch(() => {}); };
+	signal.addEventListener("abort", cancel, { once: true });
 	try {
-	while (true) {
-		const { done, value } = await reader.read();
-		bytes += value?.byteLength ?? 0;
-		if (bytes > 16 * 1024 * 1024) throw new NonRetryableCompactionError("OpenAI Codex compaction stream exceeds 16 MiB.");
-		buffer += decoder.decode(value, { stream: !done });
-		buffer = buffer.replace(/\r\n/g, "\n");
-		let boundary = buffer.indexOf("\n\n");
-		while (boundary >= 0) {
-			processBlock(buffer.slice(0, boundary));
-			buffer = buffer.slice(boundary + 2);
-			boundary = buffer.indexOf("\n\n");
+		while (!completed) {
+			signal.throwIfAborted();
+			const { done, value } = await reader.read();
+			signal.throwIfAborted();
+			bytes += value?.byteLength ?? 0;
+			if (bytes > 16 * 1024 * 1024) throw new NonRetryableCompactionError("OpenAI Codex compaction stream exceeds 16 MiB.");
+			buffer += decoder.decode(value, { stream: !done });
+			buffer = buffer.replace(/\r\n/g, "\n");
+			let boundary = buffer.indexOf("\n\n");
+			while (boundary >= 0) {
+				processBlock(buffer.slice(0, boundary));
+				buffer = buffer.slice(boundary + 2);
+				// The protocol terminal event, not TCP EOF, ends this response.
+				if (completed) break;
+				boundary = buffer.indexOf("\n\n");
+			}
+			if (done) break;
 		}
-		if (done) break;
-	}
+		if (!completed && buffer.trim()) processBlock(buffer);
 	} finally {
-		await reader.cancel().catch(() => {});
+		signal.removeEventListener("abort", cancel);
+		// Cleanup must not turn a completed response into another unbounded wait.
+		cancel();
 		reader.releaseLock();
 	}
-	if (buffer.trim()) processBlock(buffer);
 	if (!completed) {
 		throw new RetryableCompactionStreamError(
 			"OpenAI Codex compaction stream closed before response.completed.",
@@ -718,7 +727,7 @@ export async function callRemoteCompaction(params: {
 	const fetchImpl = params.fetchImpl ?? fetch;
 	// Never follow a redirect with an OAuth token/account header. Bound the whole operation,
 	// including retry waits and a server that sends headers but never finishes its stream.
-	const signal = AbortSignal.any([...(params.signal ? [params.signal] : []), AbortSignal.timeout(110_000)]);
+	const signal = AbortSignal.any([...(params.signal ? [params.signal] : []), AbortSignal.timeout(REMOTE_COMPACTION_TIMEOUT_MS)]);
 	let lastError: unknown;
 	for (let attempt = 0; attempt <= MAX_REMOTE_RETRIES; attempt++) {
 		try {
@@ -731,7 +740,7 @@ export async function callRemoteCompaction(params: {
 				redirect: "manual",
 			});
 			if (!response.ok) {
-				await response.body?.cancel().catch(() => {});
+				void response.body?.cancel().catch(() => {});
 				const message = `OpenAI Codex compaction failed (HTTP ${response.status}).`;
 				if (!isRetryableStatus(response.status)) throw new NonRetryableCompactionError(message);
 				const error = new Error(message);
@@ -740,7 +749,7 @@ export async function callRemoteCompaction(params: {
 				await delay(Math.min(parseRetryDelay(response) ?? 1000 * 2 ** attempt, 30_000), signal);
 				continue;
 			}
-			const parsed = await parseSseResponse(response);
+			const parsed = await parseSseResponse(response, signal);
 			return { compactionItem: parsed.item, usage: usageFromResponse(params.model, parsed.usage) };
 		} catch (error) {
 			if (signal.aborted || error instanceof NonRetryableCompactionError) throw error;

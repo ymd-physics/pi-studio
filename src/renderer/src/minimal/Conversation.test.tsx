@@ -38,6 +38,32 @@ it('finds earlier conversation rows, cycles through matches and ignores tool out
   expect(screen.queryByRole('search')).toBeNull()
 })
 
+it('folds linked workflow source without hiding ordinary code answers and reveals it for search', () => {
+  const script = '```js workflow\nreturn await runs.run("check", {});\n```'
+  const history: Message[] = [{ role: 'assistant', timestamp: 1, content: [
+    { type: 'text', text: script },
+    { type: 'toolCall', id: 'workflow', name: 'subagent', arguments: { workflow: true } },
+  ] }, { role: 'toolResult', toolCallId: 'workflow', content: 'done' },
+  { role: 'assistant', timestamp: 2, content: '```js\nordinaryAnswer();\n```' }]
+  const view = render(<Conversation busy={false} messages={history} />)
+  expect(screen.queryByText(/return await runs\.run/)).toBeNull()
+  expect(screen.getByText(/ordinaryAnswer\(\)/)).toBeTruthy()
+  const toggle = screen.getByRole('button', { name: 'Workflow script' })
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(toggle)
+  expect(screen.getByText(/return await runs\.run/)).toBeTruthy()
+  // Snapshot/append preserves the disclosure key, just like native tool details.
+  view.rerender(<Conversation busy={false} messages={[...history, { role: 'user', timestamp: 3, content: 'Next' }]} />)
+  expect(screen.getByText(/return await runs\.run/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse all details' }))
+  expect(screen.queryByText(/return await runs\.run/)).toBeNull()
+  fireEvent.keyDown(window, { key: 'f', metaKey: true })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Find in conversation' }), { target: { value: 'runs.run' } })
+  expect(screen.getByText(/return await runs\.run/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Close search' }))
+  expect(screen.queryByText(/return await runs\.run/)).toBeNull()
+})
+
 it('finds a Chinese substring in the visible assistant reply', () => {
   render(<Conversation busy={false} messages={[{role:'assistant', content:[{type:'text', text:'版本已更新到 1.1.0 并打包。'}]}]} />)
   fireEvent.keyDown(window, { key:'f', metaKey:true })

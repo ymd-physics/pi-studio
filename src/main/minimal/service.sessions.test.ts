@@ -46,6 +46,32 @@ async function fixture(demand?: (needed: boolean) => void) {
   return { service, dir, events, trash }
 }
 describe('DesktopService session pool', () => {
+  it('publishes background child activity without changing execution busy or refreshing history', async () => {
+    const { service, dir, events } = await fixture()
+    const parent = await service.open(dir), other = await service.open(dir)
+    const p = native.processes[0]
+    const publish = (states: string[], error?: string) => p.emit({ type: 'extension_ui_request', method: 'setWidget', widgetKey: '__pi_desktop_subagents_v1__', widgetLines: [JSON.stringify({ availability: 'available', updatedAt: Date.now(), agents: states.map((state, i) => ({ id: String(i), name: String(i), state })), error })] })
+    events.length = 0
+    publish(['running', 'queued', 'waiting', 'complete', 'failed'])
+    expect(service.runningSessions().find(s => s.handle === parent.handle)).toMatchObject({ status: 'active', subagentActivity: { count: 3, stale: false } })
+    expect(service.bubbleState().sessions.find(s => s.handle === parent.handle)?.subagentActivity).toEqual({ count: 3, stale: false })
+    expect((await service.snapshot(parent.handle)).state.isStreaming).toBe(false)
+    expect(service.runningSessions().find(s => s.handle === other.handle)?.subagentActivity).toBeUndefined()
+    expect(events.filter(e => e.type === 'desktop_session_activity')).toHaveLength(1)
+    expect(events.filter(e => e.type === 'desktop_sessions_changed')).toHaveLength(0)
+    publish(['queued', 'running', 'waiting']) // Same summary: no redundant sidebar/bubble update.
+    expect(events.filter(e => e.type === 'desktop_session_activity')).toHaveLength(1)
+    publish(['queued', 'running', 'waiting'], 'offline')
+    expect(events.filter(e => e.type === 'desktop_session_activity')).toHaveLength(2)
+    expect(service.bubbleState().sessions.find(s => s.handle === parent.handle)?.subagentActivity?.stale).toBe(true)
+    publish(['complete', 'failed', 'stopped'])
+    expect(service.runningSessions().find(s => s.handle === parent.handle)?.subagentActivity).toBeUndefined()
+    expect(events.filter(e => e.type === 'desktop_session_activity')).toHaveLength(3)
+    await service.closeSession(parent.handle)
+    publish(['running']) // A closed writer cannot resurrect stale child activity.
+    expect(service.bubbleState().sessions.find(s => s.handle === parent.handle)).toBeUndefined()
+    await service.shutdown()
+  })
   it('enforces five pins even for concurrent requests; unpinning frees a slot', async () => {
     const { service, dir } = await fixture()
     const paths = Array.from({length:6}, (_,i) => join(dir,String(i)))
@@ -144,6 +170,23 @@ describe('DesktopService session pool', () => {
     }
     await service.shutdown()
   })
+  it.each(['get_messages', 'get_tree', 'get_entries'])('resolves the default session before forwarding %s to paged history', async type => {
+    const { service, dir } = await fixture()
+    const background = await service.open(dir)
+    await service.open(dir)
+    const [first, selected] = native.processes
+    for (const [process, generation] of [[first, 'background'], [selected, 'selected']] as const) {
+      process.pagedHistory = true
+      process.request.mockImplementation(async () => ({ generation, messages: [], tree: [{ entry: { id: generation, type: 'message' } }] }))
+    }
+    const result = await service.command(type)
+    expect(result.generation).toBe('selected')
+    if (type === 'get_entries') expect(result.entries).toEqual([{ id: 'selected', type: 'message' }])
+    expect((await service.command(type, {}, background.handle)).generation).toBe('background')
+    // Private history operations still require an explicit originating handle.
+    await expect(service.command('desktop_history_page')).rejects.toThrow('Paged history is unavailable')
+    await service.shutdown()
+  })
   it('confirmed workspace removal awaits every writer and prevents new opens', async () => {
     const { service, dir } = await fixture()
     const a = await service.open(dir)
@@ -188,6 +231,21 @@ describe('DesktopService session pool', () => {
     expect(native.processes[0].request.mock.calls.some(([type]: string[]) => type === 'steer')).toBe(false)
     expect(retained).not.toHaveBeenCalled()
     expect(native.processes[0].stop).not.toHaveBeenCalled()
+    await service.shutdown()
+  })
+  it.each([
+    ['compact', {}],
+    ['prompt', { message: '/compact' }],
+    ['prompt', { message: 'Continue after the context filled up' }],
+  ])('allows slow compaction before the %s RPC acknowledgement', async (type, args) => {
+    const { service, dir } = await fixture()
+    const session = await service.open(dir)
+    const process = native.processes[0]
+    await service.command(type as string, args, session.handle)
+    // Native prompt preflight can compact before returning "started"; /compact
+    // extension commands can also await the whole operation before "handled".
+    expect(process.request).toHaveBeenCalledWith(type, args, 600_000)
+    expect(process.stop).not.toHaveBeenCalled()
     await service.shutdown()
   })
   it('keeps native compaction refusals usable and queues messages without waiting for an extension handler', async () => {

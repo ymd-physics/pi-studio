@@ -15,22 +15,26 @@ files:
   - resources/pi-deepseek-tui-LICENSE
   - resources/desktop-session-guard.mjs
   - resources/desktop-rpc.mjs
+  - resources/desktop-history.mjs
   - resources/desktop-subagents.mjs
   - resources/desktop-subagent-status.mjs
   - resources/codex-compaction/**
   - resources/terminal/**
   - packages/shared/codex-model.ts
   - packages/shared/todo-state.ts
+  - packages/shared/history.ts
 asarUnpack:
   - node_modules/node-pty/**
   - resources/desktop-session-guard.mjs
   - resources/desktop-rpc.mjs
+  - resources/desktop-history.mjs
   - resources/desktop-subagents.mjs
   - resources/desktop-subagent-status.mjs
   - resources/codex-compaction/**
   - resources/terminal/**
   - packages/shared/codex-model.ts
   - packages/shared/todo-state.ts
+  - packages/shared/history.ts
 asar: true
 npmRebuild: false
 mac:

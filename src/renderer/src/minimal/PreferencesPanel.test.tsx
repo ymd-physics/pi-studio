@@ -32,8 +32,12 @@ it('PreferencesPanel uses category rail, drill-ins, bilingual preview and actual
   fireEvent.click(screen.getByRole('button', { name: /^Theme/ }))
   const day = within(screen.getByRole('group', { name: 'Daytime' }))
   expect(day.getAllByRole('button')).toHaveLength(4)
-  fireEvent.click(day.getByRole('button', { name: 'Grove' }))
-  expect(props.onChange).toHaveBeenCalledWith({ dayTheme: 'celadon' })
+  expect(screen.queryByRole('button', { name: 'Grove' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Snow Mountain' })).toBeNull()
+  fireEvent.click(day.getByRole('button', { name: 'Pine Shade' }))
+  expect(props.onChange).toHaveBeenCalledWith({ dayTheme: 'pine' })
+  fireEvent.click(day.getByRole('button', { name: 'Dark' }))
+  expect(props.onChange).toHaveBeenCalledWith({ dayTheme: 'dark' })
   fireEvent.click(within(screen.getByRole('group', { name: 'Nighttime' })).getByRole('button', { name: 'Starfield' }))
   expect(props.onChange).toHaveBeenCalledWith({ nightTheme: 'ocean' })
   fireEvent.click(screen.getByRole('button', { name: 'Fixed theme' }))
@@ -58,6 +62,40 @@ it('PreferencesPanel uses category rail, drill-ins, bilingual preview and actual
   fireEvent.click(screen.getByRole('button', { name: 'Plugins' }))
   expect(await screen.findByText('Permissions')).toBeTruthy()
   expect(screen.queryByText('Project plugin')).toBeNull()
+})
+
+it.each(['en', 'zh-CN'] as const)('previews all six status categories at the selected actual size in %s', async language => {
+  const props = defaults(), zh = language === 'zh-CN'
+  const renderPanel = (bubbleSize?: 'small' | 'standard' | 'medium') => <LanguageContext.Provider value={language}><PreferencesPanel {...props} preferences={{ ...props.preferences, bubbleSize }} /></LanguageContext.Provider>
+  const view = render(renderPanel())
+  fireEvent.click(screen.getByRole('button', { name: zh ? /^悬浮窗/ : /^Floating window/ }))
+  const preview = screen.getByRole('img', { name: zh ? '悬浮窗预览' : 'Floating window preview' })
+  expect(preview.dataset.size).toBe('small')
+  expect(preview.querySelectorAll('.state-button')).toHaveLength(6)
+  expect(preview.querySelector('.activity-rail')?.getAttribute('style')).toContain('scale(1)')
+  const choices = within(screen.getByRole('group', { name: zh ? '悬浮窗大小' : 'Floating window size' }))
+  expect(choices.getAllByRole('button')).toHaveLength(3)
+  for (const [size, label, scale] of [['standard', zh ? '标准' : 'Standard', 1.25], ['medium', zh ? '中' : 'Medium', 1.5], ['small', zh ? '小' : 'Small', 1]] as const) {
+    fireEvent.click(choices.getByRole('button', { name: label }))
+    expect(props.onChange).toHaveBeenLastCalledWith({ bubbleSize: size })
+    view.rerender(renderPanel(size))
+    expect(preview.dataset.size).toBe(size)
+    expect(preview.querySelector('.activity-rail')?.getAttribute('style')).toContain(`scale(${scale})`)
+    expect(choices.getByRole('button', { name: label }).getAttribute('aria-pressed')).toBe('true')
+  }
+  // The sample is not a second live floating window and cannot trap keyboard focus.
+  expect(preview.querySelectorAll('button:not(:disabled)')).toHaveLength(0)
+  await act(async () => {})
+})
+
+it.each(['en', 'zh-CN'] as const)('has no terminal input-style settings in %s', async language => {
+  const props = defaults(), zh = language === 'zh-CN'
+  render(<LanguageContext.Provider value={language}><PreferencesPanel {...props} /></LanguageContext.Provider>)
+  expect(screen.queryByRole('button', { name: zh ? '终端' : 'Terminal' })).toBeNull()
+  expect(screen.queryByText(zh ? '独立输入栏' : 'Separate input bar')).toBeNull()
+  expect(screen.queryByText(zh ? '普通终端' : 'Normal terminal')).toBeNull()
+  expect(props.onChange).not.toHaveBeenCalled()
+  await act(async () => {})
 })
 
 it.each(['en', 'zh-CN'] as const)('keeps both font sample lines in the %s interface', async language => {

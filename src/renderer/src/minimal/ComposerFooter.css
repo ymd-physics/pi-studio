@@ -1,3 +1,8 @@
+/* Themes may join the input and allowance into one surface; native layout stays unchanged. */
+.composer-shell {
+  display: contents;
+}
+
 .composer-footer {
   display: flex;
   align-items: center;

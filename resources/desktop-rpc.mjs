@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { historyRpcRuntime } from './desktop-history.mjs'
 
 const policyKey = Symbol.for('pi-desktop.compaction-policy')
 
@@ -166,7 +167,7 @@ export async function startDesktopRpc(sdkPath, sessionFile) {
     agentDir,
     sessionManager,
   })
-  await runRpcMode(runtime)
+  await runRpcMode(historyRpcRuntime(runtime))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

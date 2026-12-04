@@ -62,7 +62,10 @@ test('discovers all commands, trusts project extensions, passes arguments and in
     ).toBeVisible()
     const after = await page.evaluate(() => window.desktop.snapshot())
     expect(after.state.sessionFile).toBe(initial.state.sessionFile)
-    expect(after.messages).toEqual(initial.messages)
+    const nativeFields = messages => messages.map(({ desktopId, ...message }) => message)
+    expect(nativeFields(after.messages)).toEqual(nativeFields(initial.messages))
+    // Reload invalidates UI cursors, not the native history they project.
+    expect(after.history.generation).not.toBe(initial.history.generation)
     expect(after.commands.some((c) => c.name === 'newly-installed')).toBe(true)
     expect(await page.evaluate((w) => window.desktop.sessions(w), fixture.workspace)).toHaveLength(1)
     await input.fill('/newly')

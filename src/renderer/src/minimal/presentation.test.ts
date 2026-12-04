@@ -31,6 +31,53 @@ it('groups native tool-only assistant components across turns with stable first-
   expect(projectTranscript([messages[0]])[0].key).toBe(groups[0].key)
   expect(projectTranscript([assistant(3, [thinking])]).some((r) => r.kind === 'group')).toBe(false)
 })
+it('keeps deferred tool arguments/results inside one continuous tool group', () => {
+  const owner = assistant(1, [{ ...call('a'), desktopDeferred: true }], { desktopId: 'g:0', desktopIndex: 0, desktopDeferred: true })
+  const rows = projectTranscript([
+    owner,
+    { role: 'toolResult', toolCallId: 'a', desktopId: 'g:1', desktopIndex: 1, desktopDeferred: true, content: 'Preview' },
+    assistant(2, [call('b')]),
+  ])
+  expect(rows.filter(row => row.kind === 'deferred')).toHaveLength(0)
+  const groups = rows.filter(row => row.kind === 'group')
+  expect(groups).toHaveLength(1)
+  expect(groups[0].children.map(row => row.key)).toEqual(['a', 'b'])
+  expect(groups[0].children[0]).toHaveProperty('message', owner)
+})
+it('represents a page-boundary tool result as a collapsed tool, never as assistant prose', () => {
+  const result: Message = { role: 'toolResult', toolCallId: 'a', toolName: 'read', content: '{"private":"output"}', desktopId: 'g:1', desktopIndex: 1 }
+  const rows = projectTranscript([result])
+  expect(rows.map(row => row.kind)).toEqual(['group'])
+  expect(rows[0]).toMatchObject({ kind: 'group', children: [{ kind: 'tool', missingCall: true, call: { id: 'a', name: 'read' } }] })
+  const reunited = projectTranscript([assistant(1, [call('a')]), result])
+  expect(reunited.filter(row => row.kind === 'group')).toHaveLength(1)
+  expect(reunited[0]).not.toHaveProperty('children.0.missingCall')
+})
+it('does not count a truncated edit diff as a complete group statistic', () => {
+  expect(groupStatistics([call('a', 'edit')], new Map([
+    ['a', { role: 'toolResult', desktopDeferred: true, details: { diff: '+1 incomplete' } }],
+  ]), {})).toMatchObject({ added: 0, removed: 0, unavailable: 1 })
+})
+it('marks only standalone workflow source linked to a real inline subagent execution for folding', () => {
+  const source = { type: 'text', text: '```js workflow\nreturn await runs.run("check", {});\n```' }
+  const run = { type: 'toolCall', id: 'workflow', name: 'subagent', arguments: { workflow: true } }
+  const rows = projectTranscript([assistant(1, [source, run])])
+  expect(rows.find(row => row.kind === 'text')).toMatchObject({ executionScript: true, text: source.text })
+  const adjacent = projectTranscript([assistant(1, [source]), assistant(2, [run])])
+  expect(adjacent.find(row => row.kind === 'text')).toHaveProperty('executionScript', true)
+  for (const content of [
+    [source], // A workflow example is still an ordinary answer without a linked execution.
+    [{ ...source, text: '```js\nreturn 1;\n```' }, run],
+    [source, { ...run, arguments: { workflow: 'parallel' } }],
+    [source, { ...run, arguments: { workflow: true, options: { script: 'return 2' } } }],
+    [{ ...source, text: source.text + '\n\nOrdinary explanation\n```js\nanswer();\n```' }, run],
+    [source, { ...run, desktopDeferred: true }],
+  ]) {
+    expect(projectTranscript([assistant(1, content)]).filter(row => row.kind === 'text').some(row => row.executionScript)).toBe(false)
+  }
+  expect(source.text).toContain('return await') // Native source is never removed or rewritten.
+})
+
 it('prose, user, custom, unknown content, abort and error components break groups', () => {
   for (const middle of [
     assistant(2, [text]),

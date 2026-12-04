@@ -63,13 +63,30 @@ test('built-in quota uses native auth detection and renders safe snapshots witho
     const footer = page.locator('.composer-footer')
     await expect(footer).toContainText('Send')
     await expect(footer).toContainText('Codex')
+    const pine = process.env.PI_DESKTOP_TEST_THEME === 'pine'
+    const footerSpacing = pine ? 0 : 10
     const footerGap = () => footer.evaluate(el => el.getBoundingClientRect().top - el.parentElement.querySelector('.composer-card').getBoundingClientRect().bottom)
-    await expect.poll(footerGap).toBe(10)
+    await expect.poll(footerGap).toBe(footerSpacing)
+    if (pine) {
+      const shell = page.locator('.composer-shell')
+      await expect(shell).toHaveCSS('background-color', 'rgb(245, 248, 242)')
+      await expect(footer).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+      await expect(shell.locator('.composer-card')).toHaveCSS('box-shadow', 'none')
+      for (const width of [1728, 1440, 1000, 760]) {
+        await page.setViewportSize({ width, height: 1080 })
+        expect(await shell.evaluate(el => {
+          const bounds = el.getBoundingClientRect(), footer = el.querySelector('.composer-footer'), row = footer.getBoundingClientRect()
+          return footer.scrollWidth <= footer.clientWidth + 1 && row.bottom <= bounds.bottom && row.left > bounds.left && row.right < bounds.right
+        })).toBe(true)
+        await page.screenshot({ path: `test-results/pine-chrome-${width}.png` })
+      }
+      await page.setViewportSize({ width: 1160, height: 820 })
+    }
     const [quotaBox, hintsBox] = await Promise.all([meter.boundingBox(), page.locator('.composer-shortcuts').boundingBox()])
     expect(Math.abs(quotaBox.y - hintsBox.y)).toBeLessThan(10)
     await page.screenshot({ path: 'test-results/codex-quota.png' })
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(720, 700))
-    await expect.poll(footerGap).toBe(10)
+    await expect.poll(footerGap).toBe(footerSpacing)
     const narrow = await footer.boundingBox()
     expect(await footer.evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(Math.ceil(narrow.width))
     await page.screenshot({ path: 'test-results/codex-quota-narrow.png' })

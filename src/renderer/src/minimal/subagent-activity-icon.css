@@ -1,0 +1,6 @@
+.subagent-activity-icon { display: block; flex: none; overflow: visible; }
+.subagent-activity-orbit { transform-origin: 10px 10px; animation: subagent-orbit 2.8s linear infinite; }
+@keyframes subagent-orbit { to { transform: rotate(360deg); } }
+.subagent-activity-icon[data-stale=true] .subagent-activity-orbit,
+html[data-activity-paused=true] .subagent-activity-orbit { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .subagent-activity-orbit { animation: none; } }

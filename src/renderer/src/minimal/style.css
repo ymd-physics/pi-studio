@@ -98,13 +98,10 @@
   --control-shadow: 0 1px 2px #00000040, 0 4px 14px #00000059;
   --accent-shadow: 0 2px 6px rgba(122, 170, 255, 0.24), 0 8px 18px rgba(122, 170, 255, 0.18);
 }
-[data-theme='celadon'], [data-palette='celadon'] { --canvas:#f6f8f6; --sidebar:#e9efec; --text:#303b38; --muted:#5c6a64; --line:#d6dfda; --accent:#486e66; --accent-soft:#dfe9e5; }
 :root[data-theme='ocean'], [data-palette='ocean'] { --canvas:#101e31; --sidebar:#16283e; --text:#e2edf8; --muted:#a3b8cd; --line:#30475e; --accent:#cce9ff; --accent-soft:#253c53; }
-:root[data-theme='celadon'] .app { background:var(--canvas) url('./grove.svg') center / 100% 100% no-repeat; }
-:root[data-theme='celadon'] .sidebar { background:rgb(226 237 230 / 30%); }
 :root[data-theme='ocean'] .sidebar { background-image:url('./starfield-rail.svg'); background-size:100% 100%; background-repeat:no-repeat; }
 :root[data-theme='ocean'] .conversation-wrap { background-image:url('./starfield-field.svg'); background-size:100% 100%; background-repeat:no-repeat; }
-:root:is([data-theme='celadon'],[data-theme='ocean']) { --surface:var(--canvas); --user:var(--sidebar); --hover:var(--accent-soft); --secondary:var(--muted); --accent-text:var(--accent); --accent-shadow:0 2px 8px color-mix(in srgb,var(--accent) 20%,transparent); }
+:root[data-theme='ocean'] { --surface:var(--canvas); --user:var(--sidebar); --hover:var(--accent-soft); --secondary:var(--muted); --accent-text:var(--accent); --accent-shadow:0 2px 8px color-mix(in srgb,var(--accent) 20%,transparent); }
 * {
   box-sizing: border-box;
 }
@@ -319,6 +316,12 @@ textarea {
 @container sidebar (max-width: 300px) {
   .has-summary .workspace-secondary-action { display: none; }
   .has-summary .workspace-overflow-action { display: grid; }
+  .has-summary:has(.workspace-stat.is-subagents,.workspace-stat.is-terminalRunning) .workspace-heading > button:first-child { gap: 2px; padding-inline: 0; }
+  .has-summary:has(.workspace-stat.is-subagents,.workspace-stat.is-terminalRunning) .workspace-overflow-action { width: 18px; }
+  /* Five/six categories need their own row before the name gets squeezed out. */
+  .has-summary:has(.workspace-stat:nth-child(5)) .workspace-heading > button:first-child { display: grid; grid-template-columns: 16px minmax(0,1fr) auto; gap: 4px; }
+  .has-summary:has(.workspace-stat:nth-child(5)) .workspace-status-summary { grid-column: 1 / -1; justify-self: start; gap: 3px; row-gap: 3px; flex-wrap: wrap; max-width: 100%; font-size: 10px; }
+  .has-summary:has(.workspace-stat:nth-child(5)) .workspace-heading > .icon-button { align-self: flex-start; margin-top: 5px; }
 }
 .session-link {
   display: flex;
@@ -880,7 +883,7 @@ button.context-toggle:active {
 .workspace-stat > span:first-child { display: inline-flex; align-items: center; }
 .workspace-stat > span:last-child { color: var(--secondary); }
 .workspace-stat.is-active { color: #559c72; }
-.workspace-stat.is-working { color: var(--accent); }
+.workspace-stat.is-working,.workspace-stat.is-subagents,.session-status.is-subagents { color: var(--accent); }
 .workspace-stat.is-waiting { color: var(--attention); padding: 1px 4px; margin: 0 -4px; border-radius: 4px; background: color-mix(in srgb, var(--attention) 10%, transparent); }
 .workspace-stat.is-waiting > span:last-child { color: inherit; }
 .status-dot { width: 7px; height: 7px; margin: 0 1px; border-radius: 50%; background: currentColor; }
@@ -889,6 +892,10 @@ button.context-toggle:active {
   .has-summary .workspace-status-summary { gap: 3px; margin-left: 0; padding: 0; }
   .has-summary .workspace-stat { gap: 2px; min-width: 0; }
   .has-summary .workspace-overflow-action { width: 20px; padding: 2px; }
+  /* Six categories must fit without hiding counts, pin or the tools menu. */
+  .has-summary:has(.workspace-stat.is-subagents,.workspace-stat.is-terminalRunning) .workspace-status-summary { gap: 1px; font-size: 9.5px; }
+  .has-summary:has(.workspace-stat.is-subagents,.workspace-stat.is-terminalRunning) .workspace-stat { gap: 1px; }
+  .has-summary:has(.workspace-stat.is-subagents,.workspace-stat.is-terminalRunning) .status-dot { margin-inline: 0; }
 }
 .session-context-menu.menu {
   position: fixed;

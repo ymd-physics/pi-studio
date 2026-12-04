@@ -102,6 +102,28 @@ function setupSidebar(workspaces = [{ path: '/first', name: 'First' }, { path: '
   return open
 }
 
+it('updates child activity for unmounted sessions without reloading disk history', async () => {
+  setupSidebar([{ path: '/first', name: 'First' }])
+  const listeners = new Set<(event: any) => void>()
+  window.desktop.onEvent = listener => { listeners.add(listener); return () => listeners.delete(listener) }
+  vi.mocked(window.desktop.sessions).mockResolvedValue([{ id: 'parent', path: '/first/parent', name: 'Background parent', firstMessage: '', modified: '', messageCount: 0 }])
+  const parent = { handle: 'parent', workspace: '/first', path: '/first/parent', status: 'active' as const }
+  vi.mocked(window.desktop.runningSessions).mockResolvedValue([parent])
+  const view = render(<App />)
+  await screen.findByText('Background parent')
+  const queries = vi.mocked(window.desktop.sessions)
+  queries.mockClear()
+  await act(async () => listeners.forEach(listener => listener({ type: 'desktop_session_activity', sessions: [{ ...parent, subagentActivity: { count: 4, stale: false } }] })))
+  const row = view.container.querySelector('.session-link')!
+  expect(row.getAttribute('data-status')).toBe('subagents')
+  expect(row.querySelectorAll('.subagent-activity-icon circle')).toHaveLength(3)
+  expect(queries).not.toHaveBeenCalled()
+  expect(window.desktop.open).not.toHaveBeenCalled()
+  await act(async () => listeners.forEach(listener => listener({ type: 'desktop_session_activity', sessions: [parent] })))
+  expect(row.getAttribute('data-status')).toBe('active')
+  expect(queries).not.toHaveBeenCalled()
+})
+
 it.each(['metaKey', 'ctrlKey'])('keeps scoped creation and %s+N without a full-width sidebar button', async (modifier) => {
   const open = setupSidebar()
   const view = render(<App />)
@@ -250,7 +272,7 @@ it('renames another session without navigating or changing the current draft, in
 
 it('updates terminal indicators from native running and prompt-ready events even while unselected', async () => {
   setupSidebar()
-  const terminal = { id: 'terminal-state', name: 'Terminal', workspace: '/first', cwd: '/first', shell: '/bin/zsh', state: 'ready', mode: 'command' }
+  const terminal = { id: 'terminal-state', name: 'Terminal', workspace: '/first', cwd: '/first', shell: '/bin/zsh', state: 'ready' }
   let publish!: (event: any) => void
   window.desktop.onEvent = (listener) => { publish = listener; return () => {} }
   window.desktop.terminals = vi.fn(async () => [{ ...terminal }] as any)
@@ -260,7 +282,7 @@ it('updates terminal indicators from native running and prompt-ready events even
   expect(ready.querySelector('.terminal-progress-corner')).toBeNull()
   expect(document.querySelector('.terminal-live-dot')).toBeNull()
   expect(document.querySelector('.terminal-link.selected')).toBeNull()
-  act(() => publish({ type: 'desktop_terminal_sessions', terminals: [{ ...terminal, state: 'running', mode: 'direct' }] }))
+  act(() => publish({ type: 'desktop_terminal_sessions', terminals: [{ ...terminal, state: 'running' }] }))
   expect(screen.getByLabelText('Terminal running').getAttribute('data-state')).toBe('running')
   expect(screen.getByLabelText('Terminal running').querySelector('.terminal-progress-corner')).not.toBeNull()
   act(() => publish({ type: 'desktop_terminal_sessions', terminals: [{ ...terminal }] }))
@@ -279,7 +301,7 @@ it('summarizes unmounted sessions from backend permissions and keeps toolbar act
     { handle: 'other', workspace: '/second', path: '/second/other', status: 'active', pendingRequests: 0 },
   ]
   window.desktop.runningSessions = vi.fn(async () => live as any)
-  const terminal = { id: 'one', name: 'Shell', workspace: '/first', state: 'running', mode: 'direct' }
+  const terminal = { id: 'one', name: 'Shell', workspace: '/first', state: 'running' }
   window.desktop.terminals = vi.fn(async () => [terminal] as any)
   const view = render(<App />)
   await screen.findByLabelText('Terminal running')
@@ -288,7 +310,7 @@ it('summarizes unmounted sessions from backend permissions and keeps toolbar act
   const summary = within(first).getByRole('status')
   expect(summary.getAttribute('aria-label')).toContain('1 session waiting for your response')
   expect([...summary.querySelectorAll('.workspace-stat')].map(e => [e.getAttribute('data-status'), e.getAttribute('data-count')])).toEqual([
-    ['active', '1'], ['working', '1'], ['waiting', '1'], ['terminal', '1'],
+    ['active', '1'], ['working', '1'], ['waiting', '1'], ['terminalRunning', '1'],
   ])
   expect(open).not.toHaveBeenCalled()
   expect(view.container.querySelector('.session-view')).toBeNull()
@@ -311,7 +333,7 @@ it('creates, renames, clears and closes a temporary terminal independently of AI
   const open = setupSidebar()
   let terminals: any[] = []
   const createTerminal = vi.fn(async (workspace) => {
-    const info = { id: 'terminal-one', name: 'Terminal', workspace, cwd: workspace, shell: '/bin/zsh', state: 'ready', mode: 'command' }
+    const info = { id: 'terminal-one', name: 'Terminal', workspace, cwd: workspace, shell: '/bin/zsh', state: 'ready' }
     terminals.push(info)
     return info
   })

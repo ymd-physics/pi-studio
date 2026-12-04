@@ -12,6 +12,7 @@ import { noticeAnchor, withNotices, type SessionNotice } from './notices'
 import { applyMessageEvent } from './transcript'
 import { commandCatalog, routeCommand, terminalCommands } from './commands'
 import { Conversation } from './Conversation'
+import { boundLiveMessages, reconcileHistorySnapshot } from './history'
 import { splitAttachmentBlock, visibleMessageText } from './attachments'
 import { CompactionNotice } from './CompactionNotice'
 import { Composer } from './Composer'
@@ -68,6 +69,16 @@ export function SessionView({
     })
   }, [initial.state.sessionName])
   const [subagents, setSubagents] = useState(initial.subagents)
+  const [historyRequests, setHistoryRequests] = useState<Record<string, string>>({})
+  const requestAgents = JSON.stringify((subagents?.agents || []).map(({ id, name }) => ({ id, name })))
+  const lastRequest = session.messages.findLast(message => message.customType === 'subagent_supervisor_request')?.desktopId
+  useEffect(() => {
+    if (!session.history || !visible || requestAgents === '[]') return
+    let canceled = false
+    void window.desktop.command('desktop_history_requests', { agents: JSON.parse(requestAgents) }, handle)
+      .then(value => { if (!canceled) setHistoryRequests(value) }).catch(() => {})
+    return () => { canceled = true }
+  }, [handle, session.history?.generation, visible, requestAgents, lastRequest])
   const subagentRevision = useRef(0)
   const key = draftKey(session.workspace, session.state.sessionFile)
   const [draftOwner, setDraftOwner] = useState(key)
@@ -167,6 +178,8 @@ export function SessionView({
   const [statuses, setStatuses] = useState<Record<string, string>>({})
   const [branches, setBranches] = useState<{ entryId: string; text: string }[]>()
   const [tree, setTree] = useState<any[]>()
+  const [treePage, setTreePage] = useState<{ offset: number; next?: number; total: number; generation: string }>()
+  const [treeLoading, setTreeLoading] = useState(false)
   const [rename, setRename] = useState<string>()
   const tracker = useRef(new ActivityTracker())
   const [activity, setActivity] = useState(emptyActivity)
@@ -281,6 +294,12 @@ export function SessionView({
     if (paused.current) { syncOnReturn.current = true; return }
     if (lastFile.current !== next.state.sessionFile) {
       lastFile.current = next.state.sessionFile
+      // Adopt the destination draft with the session update. A fork may then
+      // fill its question in this same React batch; the render-time ownership
+      // guard must not mistake that text for the old session's draft and erase it.
+      const nextOwner = draftKey(next.workspace, next.state.sessionFile)
+      setDraftOwner(nextOwner)
+      setDraft(readDraft(nextOwner))
       setNotices([])
       latestMessage.current = next.messages.at(-1)
       setActivity(tracker.current.reset())
@@ -289,7 +308,9 @@ export function SessionView({
     const streamUnchanged = streamAtRequest === streamRevision.current
     setSession((old) => ({
       ...next,
-      messages: streamUnchanged ? next.messages : old.messages,
+      messages: streamUnchanged ? next.messages : next.history
+        ? reconcileHistorySnapshot({ ...next.history, messages: next.messages }, old.messages)
+        : old.messages,
       contextUsage: contextAtRequest === contextSequence.current ? next.contextUsage : old.contextUsage,
       todo: todoAtRequest === todoSequence.current ? next.todo : old.todo,
     }))
@@ -350,8 +371,12 @@ export function SessionView({
             if (alive.current) void refreshContext().catch(() => {})
           }, 200)
         if (event.type.startsWith('message_')) {
-          if (paused.current) hiddenMessages = applyMessageEvent(hiddenMessages || sessionRef.current.messages,event)
-          else setSession((old) => ({ ...old, messages: applyMessageEvent(old.messages, event) }))
+          const apply = (messages: Snapshot['messages']) => {
+            const next = applyMessageEvent(messages, event)
+            return sessionRef.current.history ? boundLiveMessages(next) : next
+          }
+          if (paused.current) hiddenMessages = apply(hiddenMessages || sessionRef.current.messages)
+          else setSession((old) => ({ ...old, messages: apply(old.messages) }))
         }
         if (event.type === 'agent_start' || event.type === 'compaction_start') setBusy(true)
         if (event.type === 'agent_settled') {
@@ -491,12 +516,16 @@ export function SessionView({
       showError(e)
     }
   }
-  const showTree = async () => {
+  const showTree = async (offset = 0) => {
+    setTreeLoading(true)
     try {
-      setTree((await command('get_tree')).tree)
+      const result = await command('get_tree', { offset, generation: offset ? treePage?.generation : undefined })
+      if (!alive.current) return
+      setTree(result.tree)
+      setTreePage(result.generation ? result : undefined)
     } catch (e) {
       showError(e)
-    }
+    } finally { if (alive.current) setTreeLoading(false) }
   }
   const refreshCommands = async () => {
     const { commands } = await command('get_commands')
@@ -834,6 +863,8 @@ export function SessionView({
           <Conversation
             key={session.state.sessionFile}
             messages={displayedMessages}
+            history={session.history}
+            onRefreshHistory={sync}
             busy={busy}
             activity={activity}
             workspace={session.workspace}
@@ -887,7 +918,7 @@ export function SessionView({
                 )}
               </div>
             )}
-            <SubagentFocusCard status={subagents} active={visible && !presentationPaused} requestForAgent={agent => requestForAgent(displayedMessages, agent)}
+            <SubagentFocusCard status={subagents} active={visible && !presentationPaused} requestForAgent={agent => requestForAgent(displayedMessages, agent) || historyRequests[agent.id]}
               onRequest={requestId => setRequestNavigation(old => ({ requestId, sequence: (old?.sequence ?? 0) + 1 }))} />
             <Composer
               usage={usage}
@@ -989,7 +1020,7 @@ export function SessionView({
                   onClick={async () => {
                     setBranches(undefined)
                     const result = await run('fork', { entryId: branch.entryId })
-                    if (result?.text)
+                    if (result?.text && !result.cancelled)
                       setDraft(splitAttachmentBlock(result.text)?.text ?? result.text)
                   }}
                 >
@@ -999,6 +1030,11 @@ export function SessionView({
             })}
             {branches?.length === 0 && <p>{t("No user messages available to branch from.")}</p>}
             {tree && <Tree nodes={tree} />}
+            {tree && treePage && <div className="history-navigation">
+              <button disabled={treeLoading || treePage.offset === 0} onClick={() => void showTree(Math.max(0, treePage.offset - 96))}>{t('Previous page')}</button>
+              <small>{t('Entries {start}–{end} of {total}', { start: treePage.offset + 1, end: treePage.offset + tree.length, total: treePage.total })}</small>
+              <button disabled={treeLoading || treePage.next === undefined} onClick={() => void showTree(treePage.next)}>{t('Next page')}</button>
+            </div>}
           </div>
         </div>
       )}
@@ -1022,7 +1058,7 @@ function Tree({ nodes }: { nodes: any[] }) {
   return (
     <ul className="session-tree">
       {nodes.map((node) => (
-        <li key={node.entry.id}>
+        <li key={node.entry.id} style={node.depth ? { marginInlineStart: node.depth * 10 } : undefined}>
           <span>
             {node.entry.message
               ? `${node.entry.message.role}: ${visibleMessageText(node.entry.message).slice(0, 100)}`

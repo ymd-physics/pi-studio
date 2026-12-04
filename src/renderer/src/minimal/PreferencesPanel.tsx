@@ -8,6 +8,7 @@ import type { PluginInventory } from '../../../../packages/shared/plugins'
 import { PI_RECOMMENDED_VERSION } from '../../../../packages/shared/compatibility'
 import { PluginList, usePluginInventory } from './PluginList'
 import './preferences-panel.css'
+import { BubbleSizePreview, bubbleSizeLabels } from './BubbleSizePreview'
 
 import { projectUrl } from '../../../../packages/shared/updates'
 import { UpdateCard } from './UpdateCard'
@@ -35,7 +36,7 @@ export function PreferencesDialog({ children, label, onClose, workspace = false 
 export interface PreferencesPanelProps {
   preferences: Preferences
   runtime: string
-  onChange(patch: Partial<Pick<Preferences, 'theme' | 'dayTheme' | 'nightTheme' | 'font' | 'enterToSend' | 'language'>>): void
+  onChange(patch: Partial<Pick<Preferences, 'theme' | 'dayTheme' | 'nightTheme' | 'font' | 'enterToSend' | 'language' | 'bubbleSize'>>): void
   onClose(): void
   loadPlugins(): Promise<PluginInventory>
 }
@@ -50,7 +51,7 @@ function ThemeChoices({ selected, onSelect }: { selected: Theme; onSelect(theme:
 export function PreferencesPanel({ preferences, runtime, onChange, onClose, loadPlugins }: PreferencesPanelProps) {
   const t = useUiText()
   const [category, setCategory] = useState<'Appearance' | 'Plugins' | 'About'>('Appearance')
-  const [detail, setDetail] = useState<'Theme' | 'Font' | 'Language' | null>(null)
+  const [detail, setDetail] = useState<'Theme' | 'Font' | 'Language' | 'Floating window' | null>(null)
   const { inventory, error, retry } = usePluginInventory(loadPlugins)
   const heading = useRef<HTMLHeadingElement>(null)
   const navigate = (next: typeof detail) => { setDetail(next); requestAnimationFrame(() => heading.current?.focus()) }
@@ -74,6 +75,7 @@ export function PreferencesPanel({ preferences, runtime, onChange, onClose, load
             ['Language', 'Interface language', preferences.language === 'zh-CN' ? '简体中文' : 'English'],
             ['Theme', 'Fixed or automatic appearance', preferences.theme === 'system' ? 'Automatic' : themes[preferences.theme]],
             ['Font', 'Conversation typography', preferences.font || 'default'],
+            ['Floating window', 'Size and preview', bubbleSizeLabels[preferences.bubbleSize ?? 'small']],
           ] as const).map(([name, description, value]) => (
             <button className="pp-row" key={name} onClick={() => navigate(name)}>
               <span><strong>{t(name)}</strong><small>{t(description)}</small></span>
@@ -94,6 +96,7 @@ export function PreferencesPanel({ preferences, runtime, onChange, onClose, load
           </fieldset>)}</> : <><p className="pp-intro">{t('Use the same theme throughout the day.')}</p><ThemeChoices selected={preferences.theme} onSelect={theme => onChange({ theme })} /></>}
         </>}
         {detail === 'Font' && <><p className="pp-intro">{t("Choose a font for conversation text. Interface, code and mathematics retain their own fonts.")}</p>{(['default', 'serif', 'literary'] as const).map((font) => <button className="pp-choice" aria-pressed={(preferences.font || 'default') === font} key={font} onClick={() => onChange({ font })}>{font === 'default' ? t('Default') : font === 'literary' ? t('Literary') : t('Serif')}</button>)}<div className={`pp-font-preview pp-${preferences.font || 'default'}`} aria-label={t("Font preview")}><span lang="en">A little space to think.</span><br /><span lang="zh-CN">给想法留一点空间。</span></div></>}
+        {detail === 'Floating window' && <BubbleSizePreview size={preferences.bubbleSize} onChange={bubbleSize => onChange({ bubbleSize })} />}
         {category === 'Plugins' && <><p className="pp-intro">{t("Workspace-local resources are shown in workspace information, not here.")}</p><PluginList inventory={inventory} error={error} scope="global" onRetry={retry} /></>}
         {category === 'About' && <>
           <p className="pp-intro">{t("A workspace for thinking, coding, and research.")}</p>

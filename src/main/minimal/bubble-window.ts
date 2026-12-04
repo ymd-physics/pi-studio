@@ -2,8 +2,8 @@ import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { app, BrowserWindow, ipcMain, screen, systemPreferences } from 'electron'
 import { join } from 'node:path'
 import type { DesktopService } from './service'
-import { bubblePadding, bubbleSizes } from '../../../packages/shared/bubble'
-import type { BubbleChoice, BubbleLayout } from '../../../packages/shared/bubble'
+import { bubbleGeometry, bubbleRailHeight, bubbleRailWidth, bubbleScale } from '../../../packages/shared/bubble'
+import type { BubbleChoice, BubbleLayout, BubbleTerminal } from '../../../packages/shared/bubble'
 
 // The main renderer stays mounted. Only this small native window travels between Spaces.
 export class BubbleWindow {
@@ -13,8 +13,7 @@ export class BubbleWindow {
   private moved = false
   private resumeFullscreen = false
   private readonly positionFile = join(app.getPath('userData'), 'bubble-position.json')
-  private size: number = bubbleSizes.Standard
-  private expanded = false
+  private railHeight = bubbleRailHeight(0)
   private transition = 0
   private returning = false
   private entering = false
@@ -37,29 +36,24 @@ export class BubbleWindow {
     }
     return false
   }
-  constructor(private host: BrowserWindow, private service: DesktopService, private here: string, private pausePresentation: (paused:boolean)=>void) {
+  constructor(private host: BrowserWindow, private service: DesktopService, private here: string, private pausePresentation: (paused:boolean)=>void, private terminals: () => BubbleTerminal[] = () => []) {
     ipcMain.handle('bubble:invoke', (event, method, arg, extra) => {
       const w = this.win
       if (!w || event.sender !== w.webContents || event.senderFrame !== w.webContents.mainFrame) throw new Error('Untrusted bubble sender')
       switch(method) {
-        case 'state': return service.bubbleState()
+        case 'state': return { ...service.bubbleState(), terminals: this.terminals() }
         case 'hit': if(process.platform==='darwin' && !this.grab) w.setIgnoreMouseEvents(!arg,{forward:true});return
         case 'layout':
-          if (!Object.values(bubbleSizes).includes(arg) || typeof extra !== 'boolean') throw new Error('Invalid bubble layout')
-          if (extra !== this.expanded && process.platform==='darwin') w.setFocusable(extra)
-          this.size = arg; this.expanded = extra
-          const layout = this.layout()
-          // A showInactive panel must acquire focus when opened so another app
-          // taking focus produces the native blur used for dismissal.
-          if (this.expanded) w.focus()
-          return layout
+          if (!Number.isInteger(arg) || arg < 60 || arg > 480) throw new Error('Invalid bubble layout')
+          this.railHeight = arg
+          return this.layout()
         case 'drag': {
           // Use coordinates from the captured pointer event, not a later sample
           // of the system cursor after the native window has already moved.
           if (!Number.isFinite(extra?.x) || !Number.isFinite(extra?.y)) return
-          if (arg === 'start' && this.anchor) {this.grab = {x:extra.x-this.anchor.x,y:extra.y-this.anchor.y};this.moved=false}
+          if (arg === 'start' && this.anchor) {this.grab = {x:extra.x-this.anchor.x,y:extra.y-this.anchor.y};this.moved=false;if(process.platform==='darwin')w.setIgnoreMouseEvents(false)}
           if (this.grab && (arg==='move' || (arg==='end' && this.moved))) {
-            this.moved=true; this.expanded=false
+            this.moved=true
             this.anchor={x:extra.x-this.grab.x,y:extra.y-this.grab.y}
             const layout=this.layout(screen.getDisplayNearestPoint({x:Math.round(extra.x),y:Math.round(extra.y)}).workArea)
             w.webContents.send('bubble:position',layout)
@@ -79,44 +73,28 @@ export class BubbleWindow {
     host.on('show',()=>{if(!this.entering && !this.returning && this.win?.isVisible()) void this.returnAnimated()})
   }
   private layout(area?: Electron.Rectangle): BubbleLayout {
-    const w=this.win!, a=this.anchor!, size=this.size, pad=bubblePadding
-    const r=area ?? screen.getDisplayNearestPoint({x:a.x+size/2,y:a.y+size/2}).workArea
-    const clamp=(v:number, lo:number, hi:number)=>Math.round(Math.max(lo,Math.min(hi,v)))
-    a.x=clamp(a.x,r.x+pad,r.x+r.width-size-pad); a.y=clamp(a.y,r.y+pad,r.y+r.height-size-pad)
-    const strip=process.platform==='darwin'
-    if (!this.expanded) {
-      // A collapsed orb always sits at the same local coordinates. Panel-side
-      // selection must not move it when crossing the middle of a display.
-      const side=size+2*pad, x=strip?r.x:a.x-pad,y=a.y-pad, width=strip?r.width:side
-      const previous=w.getBounds()
-      if(previous.width!==width || previous.height!==side) w.setBounds({x,y,width,height:side},false)
-      else if(previous.x!==x || previous.y!==y) w.setPosition(x,y,false)
-      return {x:a.x-x,y:pad,panelX:pad,panelY:pad,width:316,height:336}
-    }
-    const leftRoom=a.x-r.x-pad-5,rightRoom=r.x+r.width-pad-(a.x+size)-5
-    const left=leftRoom>=316 || leftRoom>=rightRoom
-    const panelWidth=Math.min(316,Math.max(leftRoom,rightRoom))
-    // Both sets of coordinates are known even while collapsed. CSS anchors the
-    // orb to the compact viewport until Chromium receives the native resize.
-    const width=size+2*pad+panelWidth+5, height=Math.min(348,r.height)
-    const x=clamp(a.x-pad-(left?panelWidth+5:0),r.x,r.x+r.width-width), y=clamp(a.y-pad,r.y,r.y+r.height-height)
-        const origin=strip?r.x:x
-    w.setBounds({x:origin,y,width:strip?r.width:width,height},false)
-    return {x:a.x-origin,y:a.y-y,panelX:(left?pad:width-pad-panelWidth)+x-origin,panelY:pad,width:panelWidth,height:height-pad*2}
+    const w = this.win!, a = this.anchor!
+    const scale = bubbleScale(this.service.preferences.bubbleSize)
+    const r = area ?? screen.getDisplayNearestPoint({ x: a.x + bubbleRailWidth * scale / 2, y: a.y + this.railHeight / 2 }).workArea
+    const geometry = bubbleGeometry(a, r, this.railHeight, process.platform === 'darwin', scale)
+    this.anchor = geometry.anchor
+    const previous = w.getBounds(), next = geometry.frame
+    if (previous.width !== next.width || previous.height !== next.height) w.setBounds(next, false)
+    else if (previous.x !== next.x || previous.y !== next.y) w.setPosition(next.x, next.y, false)
+    return geometry.layout
   }
   async enter() {
     if (this.win) return
     const area=screen.getDisplayMatching(this.host.getBounds()).workArea
     if(!this.anchor){try{const point=JSON.parse(readFileSync(this.positionFile,'utf8'));if(Number.isFinite(point?.x)&&Number.isFinite(point?.y))this.anchor={x:point.x,y:point.y}}catch{/* first launch or invalid position */}}
-    this.anchor??={x:area.x+area.width-90,y:area.y+70}; this.expanded=false
-    const w=this.win=new BrowserWindow({width:64,height:64,show:false,frame:false,transparent:true,backgroundColor:'#00000000',hasShadow:false,resizable:false,minimizable:false,maximizable:false,fullscreenable:false,skipTaskbar:true,alwaysOnTop:true,
+    this.anchor??={x:area.x+area.width-bubbleRailWidth*bubbleScale(this.service.preferences.bubbleSize)-32,y:area.y+70}
+    const w=this.win=new BrowserWindow({width:64,height:64,show:false,frame:false,transparent:true,backgroundColor:'#00000000',hasShadow:false,resizable:false,minimizable:false,maximizable:false,fullscreenable:false,skipTaskbar:true,alwaysOnTop:true,focusable:false,
       ...(process.platform==='darwin'?{type:'panel',acceptFirstMouse:true,focusable:false,hiddenInMissionControl:true,movable:false}:{}),webPreferences:{preload:join(this.here,'../preload/bubble.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false}})
     this.entering=true
     if(process.platform==='darwin') w.setIgnoreMouseEvents(true,{forward:true})
     w.setAlwaysOnTop(true,'floating'); w.setVisibleOnAllWorkspaces(true,{visibleOnFullScreen:true,skipTransformProcessType:true})
     w.webContents.setWindowOpenHandler(()=>({action:'deny'}));w.webContents.on('will-navigate',e=>e.preventDefault())
     w.on('closed',()=>{if(this.win===w){this.win=undefined;this.transition++;this.returning=false;this.pausePresentation(false);if(!this.host.isDestroyed()){this.host.setOpacity(1);this.host.show()}}})
-    w.on('blur',()=>{if(this.win===w && this.expanded) w.webContents.send('bubble:dismiss')})
     w.webContents.on('render-process-gone',()=>this.restore()); this.layout()
     try {
       if(process.env.ELECTRON_RENDERER_URL) await w.loadURL(new URL('bubble.html',process.env.ELECTRON_RENDERER_URL).href)

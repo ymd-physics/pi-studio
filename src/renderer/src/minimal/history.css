@@ -1,0 +1,8 @@
+.history-navigation { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0 20px; color: var(--secondary); }
+.history-navigation .load-earlier { margin: 0; }
+.history-navigation button, .history-details button { color: var(--secondary); background: var(--hover); border: 1px solid var(--line); border-radius: 7px; padding: 5px 10px; font-size: 12px; }
+.history-navigation button:disabled, .history-details button:disabled { opacity: .5; }
+.history-details { margin: 10px 0 18px; color: var(--secondary); font-size: 12px; }
+.history-details summary { cursor: pointer; }
+.history-details pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); font-family: var(--mono); }
+.history-details button + button { margin-left: 8px; }

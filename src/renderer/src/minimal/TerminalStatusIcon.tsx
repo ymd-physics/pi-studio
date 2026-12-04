@@ -9,10 +9,10 @@ export function TerminalWindowIcon({ size = 16 }: { size?: number }) {
   </svg>
 }
 
-export function TerminalStatusIcon({ state }: { state: TerminalInfo['state'] }) {
+export function TerminalStatusIcon({ state, size = 16 }: { state: TerminalInfo['state']; size?: number }) {
   const t = useUiText()
-  return <span className="terminal-status-icon" data-state={state} role="img" aria-label={t('Terminal {name}', { name: t(state) })}>
-    <TerminalWindowIcon />
+  return <span className="terminal-status-icon" style={{ width: size, height: size }} data-state={state} role="img" aria-label={t('Terminal {name}', { name: t(state) })}>
+    <TerminalWindowIcon size={size} />
     {state === 'running' && <span className="terminal-progress-corner" aria-hidden="true"><LoaderCircle size={8} strokeWidth={2.2} /></span>}
   </span>
 }

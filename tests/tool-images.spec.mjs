@@ -186,6 +186,58 @@ test('compact tool image disclosure and lightbox are display-only and independen
   }
 })
 
+test('tool images can be previewed before the agent settles, including slow native message hooks', async () => {
+  test.setTimeout(120000)
+  const prompt = 'Inspect live images before settling'
+  let release, waiting = false, finalRequest = false
+  const gate = new Promise(resolve => { release = resolve })
+  const fixture = await createFixture({
+    completion: body => {
+      if (!JSON.stringify(body.messages).includes(prompt)) return
+      finalRequest = body.messages.some(message => message.tool_calls?.some(call => call.id === 'live-image'))
+      return finalRequest
+        ? { delta: { content: 'LIVE_IMAGE_DONE' } }
+        : { delta: { tool_calls: [{ index: 0, id: 'live-image', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'sample.png' }) } }] }, reason: 'tool_calls' }
+    },
+    beforeFinalChunk: async () => {
+      if (finalRequest) { waiting = true; await gate }
+    },
+  })
+  let app
+  try {
+    await enableImageModel(fixture)
+    await writeFile(join(fixture.agentDir, 'extensions/slow-image.ts'), `export default function(pi) {
+      pi.on('session_start', () => pi.sendMessage({customType:'live-image-test',content:'Persisted image context',display:true}));
+      // A no-op boundary handler still asks native Pi to rebuild its canonical
+      // custom-message projection, just as real installed extensions do.
+      pi.on('turn_end', () => {});
+      pi.on('message_start', async event => {
+        if (event.message.role === 'toolResult') await new Promise(resolve => setTimeout(resolve, 1200));
+      });
+    }`)
+    app = await launch(fixture)
+    const images = await prepareImages(app, fixture)
+    const page = await app.firstWindow()
+    const input = page.getByRole('textbox', { name: 'Message Pi' })
+    await expect(input).toBeVisible()
+    await input.fill(prompt); await input.press('Enter')
+    const group = page.getByRole('region', { name: '1 tool call', exact: true })
+    await group.getByRole('button', { name: '1 tool call', exact: true }).click()
+    await expect.poll(() => waiting).toBe(true)
+    await expect(page.getByRole('button', { name: 'Stop generation' })).toBeVisible()
+    const opener = group.getByRole('button', { name: 'Open sample.png' })
+    await expect(opener).toBeEnabled()
+    await opener.click()
+    await expect(page.getByRole('dialog', { name: 'Image: sample.png' }).locator('img')).toHaveAttribute('src', `data:image/png;base64,${images[0].data}`)
+    await page.keyboard.press('Escape')
+    await expect(group.getByText('Preview unavailable')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Stop generation' })).toBeVisible()
+    release()
+    await expect(page.getByText('LIVE_IMAGE_DONE', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Stop generation' })).toHaveCount(0)
+  } finally { release(); await close(app, fixture) }
+})
+
 test('mixed user images and ordinary files use small wrapping cards without a single-image enlargement', async () => {
   const fixture = await createFixture()
   let app

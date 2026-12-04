@@ -1,7 +1,7 @@
 import { checkRelease, saveDmg } from './updates'
 import { uiText } from '../../../packages/shared/language'
 import { app, net, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard, nativeImage } from 'electron'
-import { join, dirname, delimiter } from 'node:path'
+import { join, dirname, delimiter, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeFile } from 'node:fs/promises'
 import { shellEnv } from 'shell-env'
@@ -30,6 +30,7 @@ let quitting = false
 let checkingQuit = false
 let confirmedShutdown = false
 let documentDirty = false
+let historyImageRequests: Promise<unknown> = Promise.resolve()
 // Keep the existing packaged/dev profiles and single-instance lock across the
 // display-name change. Never migrate, copy or reset the user's native Pi data.
 app.setPath('userData', studioProfilePath(app.getPath('appData'), process.env.PI_DESKTOP_DATA_DIR))
@@ -69,7 +70,7 @@ else {
         app.getPath('userData'),
         (record) => {
           presentation.push(record)
-          if(record.type==='desktop_sessions_changed' || (record.type==='extension_ui_request' && ['confirm','select','input','editor'].includes(record.method))) bubble?.changed()
+          if(record.type==='desktop_sessions_changed' || record.type==='desktop_session_activity' || (record.type==='extension_ui_request' && ['confirm','select','input','editor'].includes(record.method))) bubble?.changed()
         },
         (path) => shell.trashItem(path),
         (needed) => {
@@ -78,7 +79,10 @@ else {
         },
       )
       const createTerminalService = () => new TerminalService(
-        (record) => { if (window && !window.isDestroyed()) window.webContents.send('pi:event', record) },
+        (record) => {
+          if (window && !window.isDestroyed()) window.webContents.send('pi:event', record)
+          if (record.type === 'desktop_terminal_sessions') bubble?.changed()
+        },
         () => service.preferences.workspaces,
         process.env,
         app.getVersion(),
@@ -151,7 +155,11 @@ else {
         },
         codexUsage: () => codexUsage!.snapshot(),
         plugins: (workspace) => service.plugins(workspace),
-        preferences: (patch) => service.updatePreferences(patch || {}),
+        preferences: async (patch) => {
+          const preferences = await service.updatePreferences(patch || {})
+          bubble?.changed()
+          return preferences
+        },
         terminals: () => terminals?.list() || [],
         createTerminal: (workspace, directory) => terminalService().create(workspace, undefined, undefined, directory),
         renameTerminal: (id, name) => terminalService().rename(id, name),
@@ -171,10 +179,6 @@ else {
         terminalAcknowledge: (id, sequence) => terminalService().acknowledge(id, sequence),
         terminalResize: (id, cols, rows) => terminalService().resize(id, cols, rows),
         terminalWrite: (id, data) => terminalService().write(id, data),
-        terminalSubmit: (id, buffer) => terminalService().submit(id, buffer),
-        terminalComplete: (id, buffer, cursor) => terminalService().complete(id, buffer, cursor),
-        terminalMode: (id, mode, buffer, cursor) => terminalService().setMode(id, mode, buffer, cursor),
-        terminalInterrupt: (id) => terminalService().interrupt(id),
         pasteText: () => {
           const text = clipboard.readText()
           if (Buffer.byteLength(text, 'utf8') > 64 * 1024) throw new Error('Clipboard text exceeds the terminal paste limit (64 KiB)')
@@ -236,7 +240,19 @@ else {
           documentDirty = dirty === true
         },
         reload: (handle) => service.reload(handle),
-        command: (type, args, handle) => service.command(type, args, handle),
+        command: (type, args, handle) => {
+          if (!['desktop_history_thumbnail', 'desktop_history_image_data'].includes(type)) return service.command(type, args, handle)
+          const request = historyImageRequests.then(async () => {
+            if (!handle) throw new Error('Session handle required')
+            const image = await service.historyImage(handle, args?.image as any)
+            const thumbnail = await imageThumbnail(image.data, image.mimeType, args?.size)
+            if (type === 'desktop_history_thumbnail') return thumbnail
+            if (!thumbnail) throw new Error('Unsupported image preview')
+            return `data:${image.mimeType};base64,${image.data}`
+          })
+          historyImageRequests = request.then(() => undefined, () => undefined)
+          return request
+        },
         respond: (record) => service.respond(record),
         files: (path, handle) => service.files(path, handle),
         fileStamp: (path, handle) => service.fileStamp(path, handle),
@@ -364,7 +380,7 @@ else {
           webSecurity: true,
         },
       })
-      bubble=new BubbleWindow(window,service,here,paused=>paused?presentation.pause():presentation.resume())
+      bubble=new BubbleWindow(window,service,here,paused=>paused?presentation.pause():presentation.resume(), () => (terminals?.list() || []).map(({ id, name, workspace, state }) => ({ id, name, state, workspace: service.preferences.workspaces.find(w => w.path === workspace)?.name || basename(workspace) })))
       app.on('activate',()=>bubble?.activate())
       const host = window
       const loadStudio = () => process.env.ELECTRON_RENDERER_URL ? host.loadURL(process.env.ELECTRON_RENDERER_URL) : host.loadFile(join(here, '../renderer/index.html'))

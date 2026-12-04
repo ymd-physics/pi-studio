@@ -1,0 +1,165 @@
+/* A · 松影 / Pine Shade. Full-frame user reference + pre-softened reading mist.
+   No text geometry, fonts, runtime blur or per-message landscape panels. */
+:root[data-theme='pine'], [data-palette='pine'] {
+  color-scheme: light;
+  --canvas: #eef3ef;
+  --sidebar: #e5ece5;
+  --surface: #f5f8f2;
+  --hover: #e0e9df;
+  --user: #dce7dc;
+  --text: #233a36;
+  --secondary: #30463f;
+  --muted: #3d5148;
+  --line: #bdcec0;
+  --accent: #406451;
+  --accent-text: #294d3b;
+  --accent-soft: #d7e6d7;
+  --terminal-ink: #3a5148;
+  --terminal-face: #e1e9df;
+  --control-wash: #dfe9df;
+  --shadow: 0 2px 16px #1b372908, 0 0 0 1px #385d4240;
+}
+.pine-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  --pine-read-left: 0px;
+  --pine-read-right: 100vw;
+  background: linear-gradient(rgba(240, 245, 238, .04), rgba(240, 245, 238, .04)), url('./assets/pine-forest.webp');
+  background-color: var(--canvas);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+.pine-reading-mist {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(rgba(240, 245, 238, .66), rgba(240, 245, 238, .66)), url('./assets/pine-forest-soft.webp');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  /* Broad, curved diffusion instead of a flat bright strip and straight 126px edges.
+     Even the center changes gently; the soft photo still protects reading contrast. */
+  mask-image: radial-gradient(
+    ellipse calc((var(--pine-read-right) - var(--pine-read-left)) / 2 + 420px) 125vh
+    at calc((var(--pine-read-left) + var(--pine-read-right)) / 2) 50%,
+    black,
+    rgba(0, 0, 0, .995) 20%,
+    rgba(0, 0, 0, .98) 40%,
+    rgba(0, 0, 0, .94) 60%,
+    rgba(0, 0, 0, .84) 68%,
+    rgba(0, 0, 0, .66) 76%,
+    rgba(0, 0, 0, .4) 84%,
+    rgba(0, 0, 0, .14) 92%,
+    transparent);
+}
+:root[data-theme='pine'] .app { position: relative; z-index: 1; }
+:root[data-theme='pine'] .app,
+:root[data-theme='pine'] .main,
+:root[data-theme='pine'] .conversation-wrap,
+:root[data-theme='pine'] .conversation,
+:root[data-theme='pine'] .reading-column,
+:root[data-theme='pine'] .assistant-message,
+:root[data-theme='pine'] .prose {
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  filter: none;
+  backdrop-filter: none;
+}
+:root[data-theme='pine'] .prose table,
+:root[data-theme='pine'] .prose th,
+:root[data-theme='pine'] .prose td { background: transparent; }
+/* Unboxed process labels need stronger ink now that the reading mist is lighter. */
+:root[data-theme='pine'] .reading-column { --secondary: #293e37; --muted: #293e37; }
+/* Fade the header into the same forest instead of ending at a hard horizontal edge. */
+:root[data-theme='pine'] .topbar {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+}
+:root[data-theme='pine'] .topbar::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 -30px;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(to bottom,
+    rgba(240, 245, 238, .88),
+    rgba(240, 245, 238, .62) 46px,
+    rgba(240, 245, 238, .18) 77px,
+    transparent);
+}
+:root[data-theme='pine'] .topbar .icon-button {
+  background: rgba(245, 248, 242, .48);
+  box-shadow: inset 0 0 0 1px #35534414;
+  border-radius: 9px;
+}
+:root[data-theme='pine'] .topbar .icon-button:hover { background: rgba(245, 248, 242, .86); }
+:root[data-theme='pine'] .topbar .icon-button.active { background: var(--accent-soft); }
+:root[data-theme='pine'] .breadcrumbs strong { color: var(--text); }
+:root[data-theme='pine'] .breadcrumbs > svg { opacity: .55; }
+/* One quiet input surface, with the allowance inside it rather than a bright strip below. */
+:root[data-theme='pine'] .composer-shell {
+  display: block;
+  background: var(--surface);
+  border-radius: 28px;
+  box-shadow: 0 6px 24px #1b372912, 0 0 0 1px #385d4240;
+}
+:root[data-theme='pine'] .composer-shell:focus-within {
+  box-shadow: 0 6px 24px #1b372912, 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+:root[data-theme='pine'] .composer-card,
+:root[data-theme='pine'] .composer-card:focus-within { background: transparent; box-shadow: none; }
+:root[data-theme='pine'] .composer-footer {
+  margin: 0 20px;
+  padding: 8px 0 12px;
+  border-top: 1px solid #40645124;
+  background: transparent;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+:root[data-theme='pine'] .composer-footer-left { flex: 1 1 300px; flex-wrap: wrap; }
+:root[data-theme='pine'] .composer-footer .codex-quota { flex-wrap: wrap; }
+:root[data-theme='pine'] .composer-footer .quota-label { color: var(--accent-text); font-weight: 550; }
+:root[data-theme='pine'] .composer-footer .quota-track { background: #dae5d8; }
+:root[data-theme='pine'] .composer-footer .quota-track > span { opacity: 1; }
+:root[data-theme='pine'] .composer-status { flex: 1 1 160px; }
+:root[data-theme='pine'] .composer-shortcuts { flex-shrink: 0; }
+:root[data-theme='pine'] .sidebar {
+  --sidebar: #233c36;
+  --surface: rgba(221, 238, 221, .055);
+  --hover: rgba(218, 238, 220, .10);
+  --text: #eef5e9;
+  --secondary: #d1dfd1;
+  --muted: #bacfbc;
+  --line: #a0bfa532;
+  --accent: #c1d8b7;
+  --accent-text: #e3efdb;
+  --accent-soft: #375848;
+  --icon-backdrop: #233c36;
+  color: var(--text);
+  border-right-color: #2b463e38;
+  background: linear-gradient(to bottom, rgba(28, 49, 48, .96) 0%, rgba(28, 49, 48, .88) 58%, rgba(28, 49, 48, .48) 100%);
+}
+/* Small native footer surface keeps labels readable over arbitrary cover crops. */
+:root[data-theme='pine'] .sidebar-bottom { background: rgba(28, 49, 48, .90); border-radius: 6px; }
+:root[data-theme='pine'] .sidebar .session-link.selected {
+  --accent: #3c6650;
+  --muted: #355743;
+  --icon-backdrop: #d1e2cb;
+  background: #d1e2cb;
+  color: #203c2d;
+  box-shadow: inset 0 0 0 1px #e0ecd880;
+}
+:root[data-theme='pine'] .sidebar .session-link.selected:hover { background: #dfebd8; }
+:root[data-theme='pine'] .sidebar .session-link.selected .session-status { color: var(--accent); }
+:root[data-theme='pine'] .sidebar .pi-mark { text-shadow: 0 1px 12px #6e9b6c14; }
+/* Terminal, editor, menus, dialogs, code and composer keep opaque native surfaces. */
+.pp-dialog .pp-mini.pp-mini-pine {
+  background: linear-gradient(#f0f5ee90, #f0f5ee90), url('./assets/pine-forest.webp') center / cover;
+  border-color: var(--line);
+}
+.pp-dialog .pp-mini.pp-mini-pine i { background: #233c36; border-color: #a0bfa532; }

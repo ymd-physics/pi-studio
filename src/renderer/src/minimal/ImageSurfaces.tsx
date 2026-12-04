@@ -1,5 +1,6 @@
 import { useUiText } from './language'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { MarkdownOrigin } from './MarkdownLinks'
 import { createPortal } from 'react-dom'
 import { FileText, Image as ImageIcon, X } from 'lucide-react'
 import type { ContentBlock } from '../../../../packages/shared/desktop'
@@ -70,16 +71,20 @@ function useThumbnailSize(frame: HTMLSpanElement | null): ImageThumbnailSize | u
 
 function useThumbnail(block: ContentBlock, enabled: boolean, size?: ImageThumbnailSize): Thumb {
   const api = thumbnailApi()
+  const handle = useContext(MarkdownOrigin)?.handle
   const [state, setState] = useState<Thumb>({ src: '' })
   useEffect(() => {
     if (!enabled || !size) return
-    if (!api) {
+    if (!api && !block.desktopImage) {
       setState({ src: imageDataUrl(block) })
       return
     }
     let alive = true
     setState({ src: '' })
-    void api(block.data || '', block.mimeType || 'image/png', size)
+    const request = block.desktopImage
+      ? window.desktop.command('desktop_history_thumbnail', { image: block.desktopImage, size }, handle)
+      : api!(block.data || '', block.mimeType || 'image/png', size)
+    void request
       .then((thumb: ImageThumbnail | null) => {
         if (!alive) return
         setState(
@@ -94,7 +99,7 @@ function useThumbnail(block: ContentBlock, enabled: boolean, size?: ImageThumbna
     return () => {
       alive = false
     }
-  }, [api, enabled, block.data, block.mimeType, size?.width, size?.height])
+  }, [api, enabled, block.data, block.mimeType, block.desktopImage?.ref, block.desktopImage?.generation, handle, size?.width, size?.height])
   return state
 }
 
@@ -115,6 +120,11 @@ function ImageCard({
   onOpen: OpenImage
 }) {
   const t = useUiText()
+  const handle = useContext(MarkdownOrigin)?.handle
+  const [opening, setOpening] = useState(false)
+  const [openError, setOpenError] = useState(false)
+  const operation = useRef(0)
+  useEffect(() => () => { operation.current++ }, [handle, image.block.desktopImage?.ref, image.block.desktopImage?.generation])
   const card = useRef<HTMLButtonElement>(null)
   const [frame, setFrame] = useState<HTMLSpanElement | null>(null)
   const size = useThumbnailSize(frame)
@@ -139,12 +149,17 @@ function ImageCard({
   }, [])
   const thumb = useThumbnail(image.block, near, size)
   const meta = imageMeta(image, thumb)
-  const open = () =>
-    onOpen({
-      src: imageDataUrl(image.block),
-      name: image.name,
-      meta: [meta, scope === 'tool' ? 'tool result' : 'attachment'].filter(Boolean).join(' · '),
-    })
+  const open = async () => {
+    const id = ++operation.current
+    setOpening(true); setOpenError(false)
+    try {
+      const src = image.block.desktopImage
+        ? await window.desktop.command('desktop_history_image_data', { image: image.block.desktopImage }, handle)
+        : imageDataUrl(image.block)
+      if (id === operation.current) onOpen({ src, name: image.name, meta: [meta, scope === 'tool' ? 'tool result' : 'attachment'].filter(Boolean).join(' · ') })
+    } catch { if (id === operation.current) setOpenError(true) }
+    finally { if (id === operation.current) setOpening(false) }
+  }
   const caption = (
     <>
       <span className="image-frame" ref={setFrame}>
@@ -158,7 +173,7 @@ function ImageCard({
       </span>
       <span className="image-caption">
         <strong title={image.path || image.name}>{image.name}</strong>
-        {thumb.failed ? <small>{t("Preview unavailable")}</small> : meta && <small>{meta}</small>}
+        {thumb.failed || openError ? <small>{t("Preview unavailable")}</small> : meta && <small>{meta}</small>}
       </span>
     </>
   )
@@ -179,7 +194,9 @@ function ImageCard({
       type="button"
       className={`image-card image-card-${scope}`}
       disabled={!thumb.src}
+      aria-busy={opening || undefined}
       onClick={(event) => {
+        if (opening) return
         event.currentTarget.focus({ preventScroll: true })
         open()
       }}

@@ -1,0 +1,19 @@
+.activity-rail{position:absolute;box-sizing:border-box;width:52px;padding:4px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font:13px/1.5 system-ui,'PingFang SC',sans-serif;box-shadow:0 3px 12px #14253018;user-select:none;transform-origin:top left}
+.activity-rail button{box-sizing:border-box;font:inherit;color:inherit;cursor:pointer;opacity:1}
+.activity-rail button:disabled{cursor:default}
+.activity-rail .drag-handle,.activity-rail .return-studio{display:flex;align-items:center;justify-content:center;width:100%;height:24px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--muted)}
+.activity-rail .drag-handle{cursor:grab;touch-action:none}
+.activity-rail .drag-handle:hover:not(:disabled),.activity-rail .return-studio:hover:not(:disabled){background:var(--hover);color:var(--text)}
+.activity-rail .drag-handle.is-held{cursor:grabbing;background:var(--hover);color:var(--text)}
+.activity-rail .rail-divider{height:1px;background:var(--line);margin:3px 3px}
+.activity-rail .state-buttons{display:flex;flex-direction:column;gap:2px}
+.activity-rail .state-button{display:flex;align-items:center;justify-content:center;gap:3px;width:100%;height:26px;min-height:26px;padding:0 2px;border:0;border-radius:4px;background:transparent;font-variant-numeric:tabular-nums}
+.activity-rail .state-button:hover:not(:disabled){background:var(--hover);--icon-backdrop:var(--hover)}
+.activity-rail .state-button[aria-expanded=true]{background:var(--accent-soft);--icon-backdrop:var(--accent-soft)}
+.activity-rail .state-count{min-width:14px;text-align:center;color:var(--secondary);font-size:11px;font-weight:500;line-height:1}
+.activity-rail .rail-empty{height:14px;text-align:center;color:var(--muted);font-size:10px}
+.status-glyph{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex:none;color:var(--muted)}
+.status-glyph.is-active{color:#559c72}
+.status-glyph.is-working,.status-glyph.is-subagents{color:var(--accent)}
+.status-glyph.is-waiting{color:var(--attention)}
+.status-glyph svg{display:block;flex:none}

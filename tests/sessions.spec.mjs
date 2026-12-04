@@ -23,7 +23,13 @@ test('sessions resume in place; clone and recoverable deletion are explicit', as
       .poll(async () => (await page.evaluate(() => window.desktop.snapshot())).state.sessionFile)
       .not.toBe(original.state.sessionFile)
     const clone = await page.evaluate(() => window.desktop.snapshot())
-    expect(clone.messages).toEqual(original.messages)
+    // History references are scoped to a reader generation, not native message
+    // identity. A clone must preserve data without reusing the source's cursors.
+    const withoutDesktopIds = messages => messages.map(({ desktopId, ...message }) => message)
+    expect(withoutDesktopIds(clone.messages)).toEqual(withoutDesktopIds(original.messages))
+    if (original.history) expect(clone.history.generation).not.toBe(original.history.generation)
+    const nativeMessages = text => text.trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.type === 'message').map(entry => entry.message)
+    expect(nativeMessages(await readFile(clone.state.sessionFile, 'utf8'))).toEqual(nativeMessages(source))
     expect(await readFile(original.state.sessionFile, 'utf8')).toBe(source)
     expect(await page.evaluate((w) => window.desktop.sessions(w), fixture.workspace)).toHaveLength(2)
     await app.evaluate(({ dialog }) => {

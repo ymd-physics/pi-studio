@@ -40,6 +40,18 @@ it('persists a shared terminal font size and rejects invalid changes atomically'
   await service.updatePreferences({ terminalFontSize: 'auto' })
   expect(JSON.parse(await readFile(join(dir, 'preferences.json'), 'utf8')).terminalFontSize).toBe('auto')
 })
+it('ignores retired terminal input-style patches and never persists a style choice', async () => {
+  const { service, dir } = await fixture()
+  expect(service.preferences).not.toHaveProperty('terminalInputStyle')
+  for (const terminalInputStyle of ['shelf', 'native', null]) {
+    await service.updatePreferences({ terminalInputStyle, terminalFontSize: 18 } as any)
+    expect(service.preferences).not.toHaveProperty('terminalInputStyle')
+    const saved = JSON.parse(await readFile(join(dir, 'preferences.json'), 'utf8'))
+    expect(saved).not.toHaveProperty('terminalInputStyle')
+    expect(saved.terminalFontSize).toBe(18)
+  }
+})
+
 it('renames only the registered workspace display name and persists it', async () => {
   const { service, dir } = await fixture()
   await service.addWorkspace(dir)

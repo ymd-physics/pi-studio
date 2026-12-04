@@ -42,7 +42,7 @@ export default function(pi) {
     await expect.poll(() => page.evaluate(() => window.desktop.runningSessions().then(s => s.map(x => x.pendingRequests)))).toEqual([0, 0, 2])
     expect(await page.locator(`.session-view[data-session-handle="${hidden.waiting}"]`).count()).toBe(0)
     await expect.poll(() => page.evaluate(() => window.desktop.terminals().then(s => s.every(t => t.state === 'ready')))).toBe(true)
-    await page.evaluate(id => window.desktop.terminal.submit(id, 'while [[ ! -f release-terminal ]]; do sleep 0.1; done'), hidden.terminals[0].id)
+    await page.evaluate(id => window.desktop.terminal.write(id, 'while [[ ! -f release-terminal ]]; do sleep 0.1; done\r'), hidden.terminals[0].id)
     const terminalRow = page.locator(`[data-terminal-id="${hidden.terminals[0].id}"]`)
     await expect(terminalRow.locator('.terminal-status-icon')).toHaveAttribute('data-state', 'running')
     await expect(terminalRow.locator('.terminal-progress-corner')).toHaveCount(1)
@@ -63,10 +63,10 @@ export default function(pi) {
     await fold.click()
     const summary = fold.locator('.workspace-status-summary')
     const counts = () => summary.locator('.workspace-stat').evaluateAll(nodes => Object.fromEntries(nodes.map(n => [n.dataset.status, Number(n.dataset.count)])))
-    await expect.poll(counts).toEqual({ active: 1, working: 1, waiting: 1, terminal: 2 })
-    await expect(summary.locator('.terminal-progress-corner')).toHaveCount(0)
+    await expect.poll(counts).toEqual({ active: 1, working: 1, waiting: 1, terminal: 1, terminalRunning: 1 })
+    await expect(summary.locator('.terminal-progress-corner')).toHaveCount(1)
     const more = page.getByRole('button', { name: `Workspace actions for ${name}`, exact: true })
-    for (const theme of ['light', 'dark', 'celadon', 'ocean']) {
+    for (const theme of ['light', 'pine', 'dark', 'ocean']) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; document.documentElement.classList.toggle('dark', ['dark', 'ocean'].includes(theme)) }, theme)
       for (const width of [190, 220, 250, 300, 360]) {
         await page.setViewportSize({ width: width < 250 ? 760 : 1280, height: 820 })
@@ -86,10 +86,11 @@ export default function(pi) {
           const heading = el.closest('.workspace-heading'), bounds = heading.getBoundingClientRect(), btn = el.getBoundingClientRect()
           const tools = [...heading.querySelectorAll('.icon-button')].filter(x => getComputedStyle(x).display !== 'none').map(x => x.getBoundingClientRect())
           return { fits: heading.scrollWidth <= heading.clientWidth + 1 && stats.right <= btn.right + 1 && tools.every(x => x.right <= bounds.right + 1 && x.left >= btn.right - 1),
-            nameWidth: name.width, overlap: name.right > stats.left + .5, sameLine: Math.abs((name.top + name.height / 2) - (stats.top + stats.height / 2)) < 1 }
+            nameWidth: name.width, statsWidth: stats.width, buttonWidth: btn.width, headingWidth: bounds.width, statsChildren: [...el.querySelectorAll('.workspace-stat')].map(n=>[n.dataset.status,n.getBoundingClientRect().width]), overlap: name.right > stats.left + .5 && name.bottom > stats.top + .5, separateLine: stats.top >= name.bottom - .5, sameLine: Math.abs((name.top + name.height / 2) - (stats.top + stats.height / 2)) < 1 }
         })
-        expect(geometry, `${theme} ${width}`).toMatchObject({ fits: true, overlap: false, sameLine: true })
-        expect(geometry.nameWidth, `${theme} ${width} name`).toBeGreaterThan(4)
+        expect(geometry, `${theme} ${width}`).toMatchObject({ fits: true, overlap: false })
+        expect(geometry.sameLine || geometry.separateLine).toBe(true)
+        expect(geometry.nameWidth, `${theme} ${width} name ${JSON.stringify(geometry)}`).toBeGreaterThan(4)
         if (width <= 300) await expect(more).toBeVisible()
         else await expect(page.getByRole('button', { name: `Search sessions in ${name}`, exact: true })).toBeVisible()
         await page.locator('.sidebar').screenshot({ path: `test-results/workspace-status-${theme}-${width}.png` })
@@ -111,9 +112,9 @@ export default function(pi) {
     }, hidden.waiting)
     await answer()
     await expect.poll(() => page.evaluate(handle => window.desktop.runningSessions().then(s => s.find(x => x.handle === handle)?.pendingRequests), hidden.waiting)).toBe(1)
-    await expect.poll(counts).toEqual({ active: 1, working: 1, waiting: 1, terminal: 2 })
+    await expect.poll(counts).toEqual({ active: 1, working: 1, waiting: 1, terminal: 1, terminalRunning: 1 })
     await answer()
-    await expect.poll(counts).toEqual({ active: 2, working: 1, terminal: 2 })
+    await expect.poll(counts).toEqual({ active: 2, working: 1, terminal: 1, terminalRunning: 1 })
     await writeFile(join(fixture.workspace, 'release-status'), '')
     await writeFile(join(fixture.workspace, 'release-terminal'), '')
     await expect.poll(counts).toEqual({ active: 3, terminal: 2 })

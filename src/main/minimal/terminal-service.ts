@@ -4,18 +4,17 @@ import { access, realpath, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { userInfo } from 'node:os'
 import type { PiRecord } from '../../../packages/shared/desktop'
-import type { TerminalCompletion, TerminalInfo } from '../../../packages/shared/terminal'
+import type { TerminalInfo } from '../../../packages/shared/terminal'
 import { TerminalChannel, type TerminalChannelEvent } from './terminal-channel'
 import { TerminalOutputPump } from './terminal-output'
 import { TerminalProcess } from './terminal-process'
 import { prepareTerminalShell, terminalEnvironment, type PreparedTerminalShell } from './terminal-shell'
 
 type ProcessLike = Pick<TerminalProcess, 'pid' | 'write' | 'resize' | 'pause' | 'resume' | 'close'>
-type ChannelLike = Pick<TerminalChannel, 'path' | 'token' | 'dispatch' | 'setDispatcher' | 'connected' | 'expectPid' | 'request' | 'close'>
+type ChannelLike = Pick<TerminalChannel, 'path' | 'token' | 'expectPid' | 'close'>
 type Session = {
   info: TerminalInfo; process: ProcessLike; channel?: ChannelLike; shell: PreparedTerminalShell; pump: TerminalOutputPump
-  generation: number; context: string; operation: boolean; closing: boolean; startup?: ReturnType<typeof setTimeout>
-  submission?: { cancelled: boolean; done: Promise<void> }
+  generation: number; closing: boolean; startup?: ReturnType<typeof setTimeout>
 }
 type ProcessOptions = ConstructorParameters<typeof TerminalProcess>[0]
 type Dependencies = {
@@ -23,10 +22,9 @@ type Dependencies = {
   channel?: (event: (event: TerminalChannelEvent) => void, failed: () => void) => Promise<ChannelLike>
   process?: (options: ProcessOptions) => ProcessLike
   handshakeTimeout?: number
-  requestTimeout?: number
 }
 
-/** Owns terminal sessions separately from Pi processes; callers own renderer draft state. */
+/** Owns native PTY sessions separately from Pi processes. */
 export class TerminalService {
   private sessions = new Map<string, Session>()
   private retired = new Map<string, { pump: TerminalOutputPump; timer: ReturnType<typeof setTimeout> }>()
@@ -93,7 +91,7 @@ export class TerminalService {
           if (session.info.state === 'starting') this.integrationUnavailable(session)
           else void this.close(session.info.id).catch(() => {})
         })
-        shell = await (this.options.prepare || prepareTerminalShell)({ environment: this.environment, id, version: this.version, integrationPath: this.integrationPath, integrationEnvironment: { PI_DESKTOP_TERMINAL_SOCKET: channel.path, PI_DESKTOP_TERMINAL_TOKEN: channel.token, PI_DESKTOP_TERMINAL_DISPATCH: channel.dispatch } })
+        shell = await (this.options.prepare || prepareTerminalShell)({ environment: this.environment, id, version: this.version, integrationPath: this.integrationPath, integrationEnvironment: { PI_DESKTOP_TERMINAL_SOCKET: channel.path, PI_DESKTOP_TERMINAL_TOKEN: channel.token } })
       } catch {
         await channel?.close().catch(() => {})
         channel = undefined
@@ -116,21 +114,14 @@ export class TerminalService {
         onData: data => { if (session) session.pump.push(data); else earlyData += data },
         onExit: event => { if (session) this.exited(session, event); else earlyExit = event },
       })
-      const info: TerminalInfo = { id, name: this.nextName(cwd), workspace: cwd, cwd: startDir, shell: shell.file, state: shell.integrated ? 'starting' : 'ready', mode: 'direct', ...(!shell.integrated ? { reason: 'Shell integration unavailable' } : {}) }
+      const info: TerminalInfo = { id, name: this.nextName(cwd), workspace: cwd, cwd: startDir, shell: shell.file, state: shell.integrated ? 'starting' : 'ready', ...(!shell.integrated ? { reason: 'Shell integration unavailable' } : {}) }
       const pump = new TerminalOutputPump(process, packet => this.emit({ type: 'desktop_terminal_output', id, ...packet }), () => {
         this.emit({ type: 'desktop_terminal_error', id, message: 'Terminal output failed' })
         void this.close(id).catch(() => {})
       }, () => this.releaseRetired(id))
-      session = { info, process, channel, shell, pump, generation: 0, context: '', operation: false, closing: false }
+      session = { info, process, channel, shell, pump, generation: 0, closing: false }
       this.sessions.set(id, session)
-      if (channel) {
-        const current = session, dispatch = channel.dispatch
-        channel.setDispatcher((generation) => {
-          if (current.closing || this.sessions.get(id) !== current || current.generation !== generation || current.info.state !== 'ready' || current.context !== 'start') throw new Error('Terminal dispatch became stale')
-          current.process.write(dispatch)
-        })
-        channel.expectPid(process.pid)
-      }
+      channel?.expectPid(process.pid)
       if (earlyData) pump.push(earlyData)
       if (shell.integrated) {
         const current = session
@@ -156,7 +147,7 @@ export class TerminalService {
   private integrationUnavailable(session: Session) {
     if (session.startup) clearTimeout(session.startup)
     session.startup = undefined
-    session.info.state = 'ready'; session.info.mode = 'direct'; session.info.reason = 'Shell integration unavailable'
+    session.info.state = 'ready'; session.info.reason = 'Shell integration unavailable'
     void session.channel?.close().catch(() => {})
     session.channel = undefined
     this.publish()
@@ -168,15 +159,15 @@ export class TerminalService {
       if (event.generation <= session.generation) { void this.close(session.info.id).catch(() => {}); return }
       if (session.startup) clearTimeout(session.startup)
       session.startup = undefined
-      session.generation = event.generation; session.context = event.context
+      session.generation = event.generation
+      session.info.promptContext = event.context
       session.info.cwd = event.cwd || session.info.cwd
+      session.info.environment = event.environment || {}
       session.info.state = 'ready'
-      session.info.mode = event.mode === 'fixed' && event.context === 'start' ? 'command' : 'direct'
       delete session.info.reason
     } else {
       if (event.generation !== session.generation) { void this.close(session.info.id).catch(() => {}); return }
-      session.info.state = 'running'; session.info.mode = 'direct'
-      if (event.type === 'finish') session.context = event.context
+      session.info.state = 'running'
     }
     this.publish()
   }
@@ -267,108 +258,6 @@ export class TerminalService {
   write(id: string, data: string) {
     const session = this.get(id)
     if (typeof data !== 'string' || Buffer.byteLength(data) > 65536) throw new Error('Invalid terminal input')
-    // Terminal query replies are allowed even while keyboard input is blocked.
-    const queryReply = /^(?:\x1b\[[0-?]*[ -/]*[cnRyt]|\x1b\[\?[0-9;:]*u|\x1b\][0-9]+;[^\x00-\x1f\x7f]*(?:\x07|\x1b\\)|\x1bP[^\x00-\x1f\x7f]*\x1b\\)+$/.test(data)
-    if ((session.operation || session.info.mode === 'command') && !queryReply) throw new Error('Terminal keyboard input unavailable')
     session.process.write(data)
-  }
-  private ready(session: Session) {
-    if (session.info.state !== 'ready' || session.info.mode !== 'command' || session.context !== 'start' || !session.channel?.connected) throw new Error('Terminal is not command-ready')
-  }
-  private same(session: Session, generation: number) {
-    return !session.closing && this.sessions.get(session.info.id) === session && session.generation === generation && session.info.state === 'ready' && session.info.mode === 'command' && session.context === 'start'
-  }
-  private begin(session: Session) { if (session.operation) throw new Error('Terminal operation in progress'); session.operation = true }
-  private request(session: Session, action: 'c' | 's' | 'x' | 'd' | 'g' | 'k', text: string, cursor: number, generation: number) {
-    if (!session.channel) throw new Error('Terminal integration unavailable')
-    return session.channel.request(action, text, cursor, generation, this.options.requestTimeout)
-  }
-  async submit(id: string, buffer: string) {
-    const session = this.get(id); this.ready(session); this.begin(session)
-    const generation = session.generation
-    let finish!: () => void
-    const submission = { cancelled: false, done: new Promise<void>((resolve) => { finish = resolve }) }
-    session.submission = submission
-    try {
-      const request = this.request(session, 's', buffer, buffer.length, generation)
-      let response
-      try { response = await request.promise } catch {
-        if (this.same(session, generation)) {
-          try {
-            const cancel = await this.request(session, 'x', String(request.id), 0, generation).promise
-            if (cancel.generation !== generation || !this.same(session, generation)) throw new Error('Cancellation not confirmed')
-          } catch { await this.close(id).catch(() => {}) }
-        } else await this.close(id).catch(() => {})
-        throw new Error('Terminal submission failed')
-      }
-      if (response.generation !== generation || !this.same(session, generation)) {
-        await this.close(id).catch(() => {})
-        throw new Error('Terminal submission became stale')
-      }
-      if (submission.cancelled) {
-        try {
-          const cancelled = await this.request(session, 'x', String(request.id), 0, generation).promise
-          if (cancelled.generation !== generation || !this.same(session, generation)) throw new Error('Cancellation became stale')
-        } catch {
-          await this.close(id).catch(() => {})
-          throw new Error('Terminal submission cancellation failed')
-        }
-        throw new Error('Terminal submission cancelled')
-      }
-      session.info.state = 'running'; session.info.mode = 'direct'
-      try { session.process.write('\r') } catch {
-        await this.close(id).catch(() => {})
-        throw new Error('Terminal submission failed')
-      }
-      this.publish()
-    } finally {
-      if (session.submission === submission) session.submission = undefined
-      session.operation = false
-      finish()
-    }
-  }
-  async complete(id: string, buffer: string, cursor: number): Promise<TerminalCompletion> {
-    const session = this.get(id); this.ready(session); this.begin(session)
-    const generation = session.generation
-    try {
-      let result
-      try { result = await this.request(session, 'c', buffer, cursor, generation).promise } catch {
-        await this.close(id).catch(() => {})
-        throw new Error('Terminal completion unavailable')
-      }
-      if (!this.same(session, generation) || result.generation !== generation || result.buffer === undefined || result.cursor === undefined) throw new Error('Terminal completion became stale')
-      return { buffer: result.buffer, cursor: result.cursor, options: result.options || [] }
-    } finally { session.operation = false }
-  }
-  async setMode(id: string, mode: TerminalInfo['mode'], buffer = '', cursor = buffer.length): Promise<{ buffer?: string; cursor?: number }> {
-    const session = this.get(id)
-    if (mode !== 'command' && mode !== 'direct') throw new Error('Invalid terminal mode')
-    if (mode === session.info.mode) return {}
-    if (session.info.state !== 'ready' || session.context !== 'start' || !session.channel?.connected) throw new Error('Terminal mode unavailable')
-    this.begin(session)
-    const generation = session.generation
-    try {
-      const result = await this.request(session, mode === 'direct' ? 'd' : 'g', mode === 'direct' ? buffer : '', mode === 'direct' ? cursor : 0, generation).promise
-      if (session.closing || session.generation !== generation || session.info.state !== 'ready' || result.generation !== generation) throw new Error('Terminal mode became stale')
-      session.info.mode = mode; this.publish()
-      return mode === 'command' ? { buffer: result.buffer, cursor: result.cursor } : {}
-    } catch {
-      await this.close(id).catch(() => {})
-      throw new Error('Terminal mode change failed')
-    } finally { session.operation = false }
-  }
-  async interrupt(id: string) {
-    const session = this.get(id)
-    if (session.submission) {
-      // Cancel an explicitly submitted but not yet accepted line. Never append
-      // Ctrl-C/Enter after a socket ACK: an empty fixed editor needs no ZLE wake.
-      session.submission.cancelled = true
-      await session.submission.done
-      return
-    }
-    if (session.info.mode === 'command') return // The renderer cancels its own draft.
-    if (session.operation) throw new Error('Terminal operation in progress')
-    // Native direct input: no preceding FD widget, including at continuation prompts.
-    session.process.write('\x03')
   }
 }

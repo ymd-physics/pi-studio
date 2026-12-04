@@ -115,6 +115,7 @@ export function Composer({
             </details>
           ))}
       </div>
+      <div className="composer-shell">
       <div
         className={`composer-card ${dragging ? 'drag-over' : ''}`}
         onDragOver={(e) => {
@@ -340,6 +341,7 @@ export function Composer({
               ? t('↵ Send · ⇧↵ New line')
               : t('⌘/Ctrl ↵ Send')}
         </span>
+      </div>
       </div>
     </>
   )

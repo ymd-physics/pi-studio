@@ -161,7 +161,11 @@ test('workspace file menus, native clipboard and image/file attachments', async 
     await expect(page.getByRole('button', { name: 'Stop generation' })).toHaveCount(0)
     await expect(page.locator('.run-metrics').last()).toBeVisible()
     // Display-only surfaces read the native image blocks and the attachment path block.
-    await expect(page.getByRole('button', { name: 'Open pasted-image.png' })).toBeVisible()
+    // CSS-visible is not necessarily in the viewport. Exercise actual viewing
+    // before asserting decode: both the card and its img intentionally load lazily.
+    const pastedImage = page.getByRole('button', { name: 'Open pasted-image.png' })
+    await pastedImage.scrollIntoViewIfNeeded()
+    await expect(pastedImage).toBeVisible()
     await expect
       .poll(() =>
         page

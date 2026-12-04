@@ -4,17 +4,34 @@ import { messageText } from './transcript'
 import { countGroupDiff } from './tool-diff'
 
 export const messageKey = (message: Message, index = 0) =>
-  `${message.role}:${message.timestamp ?? `index-${index}`}`
-export type ThoughtRow = { kind: 'thought'; key: string; messageKey: string; start: number; text: string }
-export type ToolRow = { kind: 'tool'; key: string; call: ContentBlock }
+  message.desktopId && message.role === 'custom' ? message.desktopId : `${message.role}:${message.timestamp ?? message.desktopId ?? `index-${index}`}`
+export type ThoughtRow = { kind: 'thought'; key: string; messageKey: string; start: number; text: string; message?: Message }
+export type ToolRow = { kind: 'tool'; key: string; call: ContentBlock; message?: Message; missingCall?: boolean }
 export type ProcessRow = ThoughtRow | ToolRow
 export type TranscriptRow =
   | ProcessRow
   | { kind: 'message'; key: string; message: Message }
-  | { kind: 'text'; key: string; text: string }
+  | { kind: 'deferred'; key: string; message: Message }
+  | { kind: 'text'; key: string; text: string; message?: Message; executionScript?: boolean }
   | { kind: 'notice'; key: string; message: Message }
   | { kind: 'group'; key: string; children: ProcessRow[] }
   | { kind: 'ending'; key: string; messageKey: string }
+
+function isWorkflowSource(text: string): boolean {
+  const lines = text.trim().split('\n')
+  const opening = /^(`{3,}|~{3,})(?:js|javascript)[ \t]+workflow[ \t]*\r?$/.exec(lines[0])
+  if (!opening) return false
+  const closing = new RegExp(`^ {0,3}${opening[1][0]}{${opening[1].length},}[ \\t]*\\r?$`)
+  // Only one complete standalone fence, not prose/examples after its first close.
+  return lines.findIndex((line, i) => i > 0 && closing.test(line)) === lines.length - 1
+}
+function executesInlineWorkflow(message?: Message): boolean {
+  return message?.role === 'assistant' && !message.desktopDeferred && Array.isArray(message.content) && message.content.some(block => {
+    const args = block?.arguments as { workflow?: unknown; options?: { script?: unknown } } | undefined
+    return block?.type === 'toolCall' && block.name === 'subagent' && !block.desktopDeferred &&
+      args?.workflow === true && args.options?.script === undefined
+  })
+}
 
 /** Presentation only. First native tool ID anchors a group; prose/unknown content is a hard boundary. */
 export function projectTranscript(messages: Message[]): TranscriptRow[] {
@@ -30,8 +47,23 @@ export function projectTranscript(messages: Message[]): TranscriptRow[] {
     group = undefined
     bridgeThoughts.clear()
   }
+  const callsInWindow = new Set(messages.flatMap(message => Array.isArray(message.content) ? message.content.filter(block => block?.type === 'toolCall').map(block => block.id) : []))
   messages.forEach((message, index) => {
-    if (message.role === 'toolResult') return
+    if (message.role === 'toolResult') {
+      if (!callsInWindow.has(message.toolCallId) && message.display !== false) {
+        // A bounded page can start after its native call. Keep the result in a
+        // tool disclosure using only its recorded ID/name, never as prose or
+        // with invented arguments. Loading the call later reunites them.
+        const key = message.toolCallId || messageKey(message, index)
+        if (!group) {
+          group = { kind: 'group', key: `group:${key}`, children: [] }
+          rows.push(group)
+        }
+        group.children.push({ kind: 'tool', key, missingCall: true,
+          call: { type: 'toolCall', id: message.toolCallId, name: message.toolName } })
+      }
+      return
+    }
     const base = messageKey(message, index)
     const occurrence = occurrences.get(base) || 0
     occurrences.set(base, occurrence + 1)
@@ -41,7 +73,10 @@ export function projectTranscript(messages: Message[]): TranscriptRow[] {
       if (message.role === 'user') endReply()
       group = undefined
       bridgeThoughts.clear()
-      if (message.display !== false) rows.push({ kind: 'message', key, message })
+      if (message.display !== false) {
+        rows.push({ kind: 'message', key, message })
+        if (message.desktopDeferred) rows.push({ kind: 'deferred', key: `deferred:${message.desktopId ?? key}`, message })
+      }
       return
     }
     lastAssistant = key
@@ -53,6 +88,9 @@ export function projectTranscript(messages: Message[]): TranscriptRow[] {
     const blocks = Array.isArray(message.content)
       ? message.content
       : [{ type: 'text', text: messageText(message) }]
+    const executionScript = !message.desktopDeferred &&
+      (executesInlineWorkflow(message) || (blocks.every(block => !block || block.type === 'thinking' ||
+        (block.type === 'text' && (!block.text?.trim() || isWorkflowSource(block.text)))) && executesInlineWorkflow(messages[index + 1])))
     const bridge =
       !['length', 'error', 'aborted'].includes(message.stopReason || '') &&
       blocks.every(
@@ -78,18 +116,22 @@ export function projectTranscript(messages: Message[]): TranscriptRow[] {
           messageKey: key,
           start,
           text,
+          ...(message.desktopDeferred ? { message } : {}),
         }
         if (bridge) bridgeThoughts.add(row.key)
         if (group) group.children.push(row)
         else rows.push(row)
       } else if (block.type === 'toolCall') {
-        calls.push({ kind: 'tool', key: block.id || `${key}:tool:${i}`, call: block })
+        calls.push({ kind: 'tool', key: block.id || `${key}:tool:${i}`, call: block,
+          ...(message.desktopDeferred ? { message } : {}) })
       } else {
         if (block.type === 'text' && !block.text?.trim()) continue
         group = undefined
         bridgeThoughts.clear()
         if (block.type === 'text' && block.text)
-          rows.push({ kind: 'text', key: `${key}:${i}`, text: block.text })
+          rows.push({ kind: 'text', key: `${key}:${i}`, text: block.text,
+            ...(executionScript && isWorkflowSource(block.text) ? { executionScript: true } : {}),
+            ...(message.desktopIndex !== undefined ? { message } : {}) })
         else if (block.type !== 'text')
           rows.push({
             kind: 'text',
@@ -119,6 +161,13 @@ export function projectTranscript(messages: Message[]): TranscriptRow[] {
         rows.push(group)
       }
       group.children.push(row)
+    }
+    // Tool/thinking details belong to their existing disclosures. A transport
+    // preview is not a conversational boundary and must not split tool groups.
+    if (message.desktopDeferred && !bridge) {
+      rows.push({ kind: 'deferred', key: `deferred:${message.desktopId ?? key}`, message })
+      group = undefined
+      bridgeThoughts.clear()
     }
   })
   endReply()
@@ -203,7 +252,8 @@ export function groupStatistics(
     const state = toolState(call, results, live)
     states[state]++
     if (call.name === 'edit' && state === 'succeeded') {
-      const diff = countGroupDiff(results.get(call.id || '')?.details?.diff)
+      const result = results.get(call.id || '')
+      const diff = result?.desktopDeferred ? undefined : countGroupDiff(result?.details?.diff)
       if (diff) {
         added += diff.added
         removed += diff.removed

@@ -1,13 +1,17 @@
 import { MAX_PINNED_SESSIONS, MAX_PINNED_WORKSPACES } from '../../../../packages/shared/desktop'
-import { resolveTheme } from '../../../../packages/shared/themes'
+import { resolveTheme, type Theme } from '../../../../packages/shared/themes'
+import { PineBackdrop } from './PineBackdrop'
 import { SessionHistoryList } from './SessionHistoryList'
 import { PinMark } from './PinMark'
 import { WorkspaceIcon } from './WorkspaceIcon'
 import { WorkspaceStatusSummary, workspaceStatusCounts } from './WorkspaceStatusSummary'
+import { sessionDisplayStatus } from '../../../../packages/shared/session-activity'
+import { SubagentActivityIcon } from './SubagentActivityIcon'
+import { useActivityMotion } from './useActivityMotion'
 import { TerminalStatusIcon, TerminalWindowIcon } from './TerminalStatusIcon'
 import { LanguageContext } from './language'
 import { uiText } from '../../../../packages/shared/language'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Plus,
   FolderPlus,
@@ -67,7 +71,9 @@ function menuNavigation(event: React.KeyboardEvent<HTMLDivElement>) {
   items[next].focus()
 }
 export function App() {
+  useActivityMotion()
   const [preferences, setPreferences] = useState<Preferences>()
+  const [activeTheme, setActiveTheme] = useState<Theme>('light')
   const [runtime, setRuntime] = useState('Connecting to your Pi installation…')
   const [sessions, setSessions] = useState<Record<string, SessionInfo[]>>({})
   const sortedWorkspaces = useMemo(() => (preferences?.workspaces || []).map(w => ({w, at:(sessions[w.path] || []).reduce((at,s) => Math.max(at,s.conversationAt || 0), w.lastRunAt || 0)}))
@@ -280,6 +286,7 @@ export function App() {
       }
       if (event.type === 'desktop_terminal_error') setError(event.message || 'The terminal could not continue safely')
       if (event.type === 'desktop_terminal_closed') void window.desktop.closeTerminal(event.id).catch(showError)
+      if (event.type === 'desktop_session_activity') setRunning(event.sessions)
       if (event.type === 'desktop_sessions_changed') {
         setRunning(event.sessions)
         const handles = new Set(event.sessions.map((s: RunningSession) => s.handle))
@@ -314,12 +321,13 @@ export function App() {
     window.addEventListener('focus', refresh)
     return () => window.removeEventListener('focus', refresh)
   }, [refreshSessions, showError])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)')
     const update = () => {
       const theme = resolveTheme(preferences?.theme, media.matches, preferences?.dayTheme, preferences?.nightTheme)
       document.documentElement.dataset.theme = theme
       document.documentElement.classList.toggle('dark', ['dark', 'ocean'].includes(theme))
+      setActiveTheme(theme)
     }
     update()
     media.addEventListener('change', update)
@@ -451,7 +459,9 @@ export function App() {
     context && running.find((r) => r.workspace === context.workspace && r.path === context.item.path)
   const contextBusy = currentLive?.status === 'working'
   return (
-    <LanguageContext.Provider value={language}><div
+    <LanguageContext.Provider value={language}><>
+    {activeTheme === 'pine' && <PineBackdrop surfaceKey={selected} />}
+    <div
       className={`app ${sidebar ? '' : 'sidebar-hidden'}`}
       style={{ gridTemplateColumns: sidebar ? `${widths.left}px minmax(0, 1fr)` : 'minmax(0, 1fr)' }}
       onClick={(e) => {
@@ -490,7 +500,7 @@ export function App() {
               const liveSessions = running.filter(r => r.workspace === workspace.path)
               const terminals = terminalSessions.filter(terminal => terminal.workspace === workspace.path)
               const folded = collapsed.includes(workspace.path)
-              const counts = workspaceStatusCounts(liveSessions, terminals.length)
+              const counts = workspaceStatusCounts(liveSessions, terminals)
               const hasSummary = folded && Object.values(counts).some(Boolean)
               const openPaths = new Set(liveSessions.map(r => r.path))
               const visible = (s: SessionInfo) => items.length <= 3 || !!s.pinned || s.path === selectedPath || openPaths.has(s.path)
@@ -499,7 +509,9 @@ export function App() {
               const renderSession = (item: SessionInfo) => {
                 const live = running.find((r) => r.path === item.path && r.workspace === workspace.path)
                 const pendingRequests = live?.pendingRequests || 0
-                const status = pendingRequests > 0 ? 'waiting' : live?.status || 'inactive'
+                const status = sessionDisplayStatus(live?.status || 'inactive', pendingRequests > 0, live?.subagentActivity)
+                const statusText = status === 'waiting' ? t('Waiting for your response') : status === 'subagents'
+                  ? `${t('Subagents active')} · ${t('{count} unfinished subagents', { count: live?.subagentActivity?.count || 0 })}${live?.subagentActivity?.stale ? ` · ${t('Subagent status unavailable')}` : ''}` : t(status)
                 const name = item.name || item.firstMessage || t('Untitled conversation')
                 return (
                   <button
@@ -508,7 +520,7 @@ export function App() {
                     disabled={loading}
                     aria-current={session?.state.sessionFile === item.path ? 'page' : undefined}
                     data-status={status}
-                    title={`${name} · ${pendingRequests ? t(pendingRequests === 1 ? 'Waiting for your response · {count} pending request' : 'Waiting for your response · {count} pending requests', { count: pendingRequests }) : t(status)}`}
+                    title={`${name} · ${pendingRequests ? t(pendingRequests === 1 ? 'Waiting for your response · {count} pending request' : 'Waiting for your response · {count} pending requests', { count: pendingRequests }) : statusText}`}
                     onClick={() => void navigate(workspace.path, item.path)}
                     onContextMenu={(e) => {
                       e.preventDefault()
@@ -534,12 +546,14 @@ export function App() {
                   >
                     <span
                       className={`session-status is-${status}`}
-                      aria-label={pendingRequests ? t('Waiting for your response') : t(status)}
+                      aria-label={statusText}
                     >
-                      {pendingRequests ? (
+                      {status === 'waiting' ? (
                         <MessageCircleMore size={14} aria-hidden="true" />
                       ) : status === 'working' ? (
                         <LoaderCircle size={12} className="spin" />
+                      ) : status === 'subagents' ? (
+                        <SubagentActivityIcon stale={live?.subagentActivity?.stale} />
                       ) : (
                         // Lucide's circle fills 20/24 of its box: 10.8px draws a 9px dot.
                         <Circle size={10.8} fill="currentColor" strokeWidth={0} />
@@ -889,6 +903,6 @@ export function App() {
         onPin={async pinned => { const next = await window.desktop.pinWorkspace(workspaceInfo.path, pinned); setPreferences(next); prefs.current = next }}
         onRename={async (name) => { const next = await window.desktop.renameWorkspace(workspaceInfo.path, name); setPreferences(next); prefs.current = next }}
       />}
-    </div></LanguageContext.Provider>
+    </div></></LanguageContext.Provider>
   )
 }

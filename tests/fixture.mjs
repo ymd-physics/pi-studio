@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 // Deterministic HTTP provider for tests ONLY. Pi still owns prompts, sessions,
 // extensions, tool execution, cancellation, and serialization end to end.
 export async function createFixture({ completion, beforeFinalChunk } = {}) {
+  const theme = process.env.PI_DESKTOP_TEST_THEME === 'pine' ? 'pine' : 'light'
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pi-desktop-test-')))
   const agentDir = join(root, 'agent'),
     workspace = join(root, 'research'),
@@ -234,7 +235,7 @@ export async function createFixture({ completion, beforeFinalChunk } = {}) {
     JSON.stringify({
       workspaces: [{ path: workspace, name: 'Research' }],
       activeWorkspace: workspace,
-      theme: 'light',
+      theme,
       enterToSend: true,
     }),
   )
@@ -265,7 +266,7 @@ export async function createFixture({ completion, beforeFinalChunk } = {}) {
       workspaces: [{ path: workspace, name: 'Research' }],
       activeWorkspace: workspace,
       activeSession: join(agentDir, 'sessions', session),
-      theme: 'light',
+      theme,
       enterToSend: true,
     }),
   )

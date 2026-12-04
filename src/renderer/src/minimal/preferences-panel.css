@@ -32,12 +32,16 @@
 .pp-dialog .pp-mini-dark { background: #19191c; border-color: #494950; }
 .pp-dialog .pp-mini-dark i { background: #28282d; border-color: #494950; }
 .pp-dialog .pp-mini-dark b { background: #52545d; }
-.pp-dialog .pp-mini:is(.pp-mini-paper,.pp-mini-celadon,.pp-mini-ocean,.pp-mini-dusk) { background:var(--canvas); border-color:var(--line); }
-.pp-dialog .pp-mini.pp-mini-celadon { background:var(--canvas) url('./grove.svg') center / 100% 100% no-repeat; }
+.pp-dialog .pp-mini:is(.pp-mini-paper,.pp-mini-ocean,.pp-mini-dusk) { background:var(--canvas); border-color:var(--line); }
 .pp-dialog .pp-mini:not(.pp-mini-light,.pp-mini-dark) i { background:var(--sidebar); border-color:var(--line); }
 .pp-dialog .pp-mini:not(.pp-mini-light,.pp-mini-dark) b { background:var(--accent); }
 .pp-modes { display:inline-flex; gap:2px; background:var(--sidebar); border:1px solid var(--line); padding:3px; border-radius:9px; margin-bottom:12px; }
 .pp-modes button[aria-pressed=true] { background:var(--surface); box-shadow:var(--shadow); }
+.pp-bubble-sizes { display:flex; width:100%; }
+.pp-bubble-sizes button { flex:1; padding:7px 10px; }
+.pp-bubble-sizes small { display:block; font-size:10px; color:var(--muted); }
+.pp-dialog .pp-bubble-preview { display:flex; align-items:center; justify-content:center; padding:20px; border:1px solid var(--line); border-radius:10px; background:var(--canvas); }
+.pp-bubble-preview .activity-rail button { opacity:1; }
 .pp-theme-period { min-width:0; margin:0 0 18px; border:0; padding:0; }
 .pp-theme-period legend { padding:0 0 8px; font-weight:600; }
 .pp-theme-period .pp-theme-grid { gap:6px; }

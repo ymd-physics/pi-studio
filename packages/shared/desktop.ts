@@ -6,6 +6,8 @@ import type { TerminalInfo, TerminalTransport } from './terminal'
 // The desktop projects native Pi records; it does not own an agent or session format.
 export interface ContentBlock {
   type: string
+  desktopImage?: import('./history').HistoryImage
+  desktopDeferred?: boolean
   text?: string
   thinking?: string
   name?: string
@@ -16,6 +18,10 @@ export interface ContentBlock {
   mimeType?: string
 }
 export interface Message {
+  /** Read-only Studio projection metadata; never persisted to native sessions. */
+  desktopId?: string
+  desktopIndex?: number
+  desktopDeferred?: boolean
   role: string
   content?: string | ContentBlock[]
   timestamp?: number
@@ -56,6 +62,7 @@ export interface RunningSession {
   status: SessionStatus
   /** Backend-owned count, independent of mounted conversation views. */
   pendingRequests?: number
+  subagentActivity?: import('./session-activity').SubagentActivity
 }
 export interface SessionInfo {
   conversationAt?: number
@@ -90,6 +97,7 @@ export interface Preferences {
   nightTheme?: import('./themes').Theme
   font?: 'default' | 'serif' | 'literary'
   enterToSend: boolean
+  bubbleSize?: import('./bubble').BubbleSize
   /** Automatic follows AI body size; explicit sizes are shared across temporary terminals. */
   terminalFontSize?: number | 'auto'
 }
@@ -108,6 +116,8 @@ export interface ContextUsage {
   percent: number | null
 }
 export interface Snapshot {
+  history?: import('./history').HistoryWindow
+  firstUserText?: string
   subagents?: import('./subagents').SubagentStatus
   contextUsage?: ContextUsage
   todo?: TodoSummary
@@ -133,7 +143,7 @@ export interface DesktopAPI {
   checkUpdate(): Promise<import('./updates').UpdateInfo>
   downloadUpdate(version: string): Promise<'saved' | 'canceled'>
   boot(): Promise<{ preferences: Preferences; runtime: string }>
-  preferences(patch: Partial<Pick<Preferences, 'theme' | 'dayTheme' | 'nightTheme' | 'font' | 'enterToSend' | 'language' | 'terminalFontSize'>>): Promise<Preferences>
+  preferences(patch: Partial<Pick<Preferences, 'theme' | 'dayTheme' | 'nightTheme' | 'font' | 'enterToSend' | 'language' | 'terminalFontSize' | 'bubbleSize'>>): Promise<Preferences>
   terminals(): Promise<TerminalInfo[]>
   createTerminal(workspace: string, directory?: string): Promise<TerminalInfo>
   renameTerminal(id: string, name: string): Promise<void>

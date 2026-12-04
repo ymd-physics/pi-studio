@@ -1,5 +1,9 @@
 import { useUiText } from './language'
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { HistoryWindow } from '../../../../packages/shared/history'
+import { useHistory } from './useHistory'
+import { DeferredMessage } from './DeferredMessage'
+import './history.css'
 import {
   ArrowDown,
   ChevronRight,
@@ -58,6 +62,18 @@ function useDisclosure(key: string): [boolean, () => void] {
   const { expanded, toggle } = useContext(Disclosures)
   return [!!expanded[key], () => toggle(key)]
 }
+function ExecutionScript({ text, rowKey, reveal }: { text: string; rowKey: string; reveal: boolean }) {
+  const t = useUiText()
+  const [expanded, toggle] = useDisclosure(`execution:${rowKey}`)
+  const open = expanded || reveal
+  return <div className="process-row execution-script">
+    <button className="process-toggle" aria-expanded={open} onClick={toggle}>
+      <ChevronRight size={14} className={open ? 'disclosure-open' : ''} />
+      <span>{t('Workflow script')}</span>
+    </button>
+    {open && <div className="process-content"><Document text={text} /></div>}
+  </div>
+}
 function useClock(active: boolean) {
   const foreground = useContext(ActiveSurface)
   active = active && foreground
@@ -98,6 +114,7 @@ function Thinking({
       {visible && open && (
         <div className="process-content">
           <Document text={row.text} />
+          {row.message?.desktopDeferred && <DeferredMessage message={row.message} />}
         </div>
       )}
     </div>
@@ -132,15 +149,15 @@ function Tool({
           : Circle
   const label = status === 'failed' ? failureLabel(result) : status
   const diff = useMemo(
-    () => call.name === 'edit' && status === 'succeeded' ? countGroupDiff(result?.details?.diff) : undefined,
-    [call.name, status, result?.details?.diff],
+    () => call.name === 'edit' && status === 'succeeded' && !result?.desktopDeferred ? countGroupDiff(result?.details?.diff) : undefined,
+    [call.name, status, result?.details?.diff, result?.desktopDeferred],
   )
   const written = useMemo(
-    () => call.name === 'write' && status === 'succeeded' ? countContentLines((call.arguments as Record<string, unknown> | undefined)?.content) : undefined,
-    [call.name, status, call.arguments],
+    () => call.name === 'write' && status === 'succeeded' && !call.desktopDeferred ? countContentLines((call.arguments as Record<string, unknown> | undefined)?.content) : undefined,
+    [call.name, status, call.arguments, call.desktopDeferred],
   )
   return (
-    <div className={`tool-row process-row tool-${status}`} hidden={!visible}>
+    <div className={`tool-row process-row tool-${status}`} data-jump-key={`tool:${row.key}`} hidden={!visible}>
       <button className="process-toggle tool-toggle" aria-expanded={open} onClick={toggle}>
         <ChevronRight size={14} className={open ? 'disclosure-open' : ''} />
         <strong>{row.call.name || t('tool')}</strong>
@@ -164,11 +181,14 @@ function Tool({
       </button>
       {visible && open && (
         <div className="tool-output process-content">
-          {call.name === 'write' || call.name === 'edit' ? (
+          {row.missingCall && <small className="muted">{t('Tool call is in earlier history')}</small>}
+          {!row.missingCall && !call.desktopDeferred && !result?.desktopDeferred && (call.name === 'write' || call.name === 'edit') ? (
             <ToolChanges call={call} result={result} status={status} />
-          ) : isWebTool(call.name) ? <WebToolResult name={call.name!} args={call.arguments || {}} result={result} status={status} /> : <>
-          <div className="tool-section-label">{t("Arguments")}</div>
-          <pre>{JSON.stringify(call.arguments || {}, null, 2)}</pre>
+          ) : !row.missingCall && !call.desktopDeferred && !result?.desktopDeferred && isWebTool(call.name) ? <WebToolResult name={call.name!} args={call.arguments || {}} result={result} status={status} /> : <>
+          {!row.missingCall && <>
+            <div className="tool-section-label">{t("Arguments")}</div>
+            <pre>{JSON.stringify(call.arguments || {}, null, 2)}</pre>
+          </>}
           <div className="tool-section-label">{status === 'running' ? t('Live output') : t('Result')}</div>
           <pre className={status === 'failed' ? 'error-text' : ''}>
             {result
@@ -178,6 +198,8 @@ function Tool({
                 : t('Waiting for output…')}
           </pre>
           </>}
+          {call.desktopDeferred && row.message && <DeferredMessage message={row.message} />}
+          {result?.desktopDeferred && <DeferredMessage message={result} />}
         </div>
       )}
     </div>
@@ -226,7 +248,7 @@ function ToolGroup({
   const stats = groupStatistics(calls, results, activity.tools)
   const heading = t(calls.length === 1 ? '{count} tool call' : '{count} tool calls', { count: calls.length })
   return (
-    <section className="tool-group" aria-label={heading}>
+    <section className="tool-group" data-jump-key={`group:${rows.find(row => row.kind === 'tool')!.key}`} aria-label={heading}>
       <div className="tool-group-summary">
         <div className="tool-group-header">
           <button className="process-toggle tool-group-title" aria-expanded={open} onClick={toggle}>
@@ -357,7 +379,8 @@ function Working({ active }: { active?: Activity['active'] }) {
 }
 export const Conversation = memo(
   function Conversation({
-    messages,
+    messages: latestMessages,
+    history,
     busy,
     activity = noActivity,
     workspace = '',
@@ -367,8 +390,10 @@ export const Conversation = memo(
     onSubagentDraft,
     requestNavigation,
     searchJump,
+    onRefreshHistory,
   }: {
     messages: Message[]
+    history?: HistoryWindow
     busy: boolean
     activity?: Activity
     workspace?: string
@@ -378,12 +403,37 @@ export const Conversation = memo(
     onSubagentDraft?: (request: SupervisorRequest) => void
     requestNavigation?: { requestId: string; sequence: number }
     searchJump?: { text?: string; sequence: number; snippet?: string }
+    onRefreshHistory?: () => Promise<void>
   }) {
   const t = useUiText()
+    const archive = useHistory(latestMessages, history, handle, onRefreshHistory)
+    const messages = archive.messages
+    const paged = !!history && !!handle
     const scroll = useRef<HTMLDivElement>(null)
     const follow = useRef(true)
     const [away, setAway] = useState(false)
     const [visible, setVisible] = useState(100)
+    const anchor = useRef<{ key?: string; top: number; height: number; scrollTop: number }>()
+    const loadHistory = (direction: 'older' | 'newer') => {
+      const el = scroll.current
+      if (el) {
+        const top = el.getBoundingClientRect().top
+        const candidates = [...el.querySelectorAll<HTMLElement>('[data-jump-key]')]
+        const row = candidates.find(row => { const box = row.getBoundingClientRect(); return box.height > 0 && box.top >= top && box.top < top + el.clientHeight })
+          ?? candidates.find(row => row.getBoundingClientRect().bottom > top)
+        anchor.current = { key: row?.dataset.jumpKey, top: row?.getBoundingClientRect().top ?? 0, height: el.scrollHeight, scrollTop: el.scrollTop }
+      }
+      follow.current = false
+      setVisible(1000)
+      void archive.load(direction)
+    }
+    useLayoutEffect(() => {
+      const saved = anchor.current, el = scroll.current
+      if (!saved || !el || archive.loading) return
+      const row = [...el.querySelectorAll<HTMLElement>('[data-jump-key]')].find(row => row.dataset.jumpKey === saved.key)
+      el.scrollTop = row ? el.scrollTop + row.getBoundingClientRect().top - saved.top : saved.scrollTop + Math.max(0, el.scrollHeight - saved.height)
+      anchor.current = undefined
+    }, [messages, archive.loading])
     const [expanded, setExpanded] = useState<Record<string, boolean>>({})
     const [lightbox, setLightbox] = useState<LightboxImage>()
     const toggle = useCallback((key: string) => setExpanded((old) => ({ ...old, [key]: !old[key] })), [])
@@ -416,7 +466,16 @@ export const Conversation = memo(
     }, [rows, active, finding, query])
     const [jumpKey, setJumpKey] = useState<string>()
     const lastJump = useRef<number>()
+    const [remoteJump, setRemoteJump] = useState<number>()
+    const remoteJumpRequest = useRef<number>()
     useEffect(() => {
+      if (!paged || !active || !searchJump?.text || remoteJumpRequest.current === searchJump.sequence) return
+      remoteJumpRequest.current = searchJump.sequence
+      follow.current = false
+      void archive.search({ query: searchJump.text, snippet: searchJump.snippet, from: -1 }).then(result => { if (result) setRemoteJump(searchJump.sequence) })
+    }, [paged, active, searchJump, archive.search])
+    useEffect(() => {
+      if (paged && remoteJump !== searchJump?.sequence) return
       if (!active || !searchJump?.text || lastJump.current === searchJump.sequence) return
       const term = searchJump.text.toLowerCase(), snippet = searchJump.snippet?.toLowerCase() || term
       const at = snippet.indexOf(term)
@@ -439,13 +498,28 @@ export const Conversation = memo(
       if (!target) return
       lastJump.current = searchJump.sequence; setJumpKey(rows[best].key)
       target.scrollIntoView?.({block:'center'})
-    }, [active, rows, visible, searchJump])
+    }, [active, rows, visible, searchJump, paged, remoteJump])
     useEffect(() => { if (jumpKey) { const timer = setTimeout(() => setJumpKey(undefined), 1800); return () => clearTimeout(timer) } }, [jumpKey, searchJump?.sequence])
+    const [remoteIndex, setRemoteIndex] = useState(-1)
+    const remoteFind = useCallback(async (query: string, direction = 1, from = -1) => {
+      const result = await archive.search({ query, direction, from })
+      if (result) setRemoteIndex(result.index)
+    }, [archive.search])
+    useEffect(() => {
+      if (!paged || !active || !finding || !query.trim()) return
+      setRemoteIndex(-1)
+      const timer = setTimeout(() => { follow.current = false; void remoteFind(query) }, 180)
+      return () => { clearTimeout(timer); archive.cancelSearch() }
+    }, [paged, active, finding, query, remoteFind, archive.cancelSearch])
     const position = Math.min(cursor, Math.max(0, hits.length - 1))
-    const hit = hits[position]
+    const hit = paged ? rows.findIndex(row => (row.kind === 'text' || row.kind === 'message') && row.message?.desktopIndex === remoteIndex) : hits[position]
     const hitKey = rows[hit]?.key
-    const step = (delta: number) => { if (hits.length) setCursor((position + delta + hits.length) % hits.length) }
-    const closeFind = () => { setFinding(false); previousFocus.current?.focus({ preventScroll: true }) }
+    const hasHit = paged ? remoteIndex >= 0 : hits.length > 0
+    const step = (delta: number) => {
+      if (paged) { follow.current = false; void remoteFind(query, delta, remoteIndex < 0 ? -1 : remoteIndex) }
+      else if (hits.length) setCursor((position + delta + hits.length) % hits.length)
+    }
+    const closeFind = () => { archive.cancelSearch(); setFinding(false); previousFocus.current?.focus({ preventScroll: true }) }
     useEffect(() => {
       if (!active) return
       const open = (e: KeyboardEvent) => {
@@ -469,16 +543,29 @@ export const Conversation = memo(
     const [pendingRequest, setPendingRequest] = useState<string>()
     useEffect(() => { if (requestNavigation) setPendingRequest(requestNavigation.requestId) }, [requestNavigation])
     useEffect(() => { if (localNavigation) setPendingRequest(localNavigation.requestId) }, [localNavigation])
+    const requestLookup = useRef<string>()
     useEffect(() => {
       if (!pendingRequest || !active) return
       const index = rows.findLastIndex(row => row.kind === 'message' && supervisorRequest(row.message)?.requestId === pendingRequest)
-      if (index === -1) { setPendingRequest(undefined); return }
+      if (index === -1) {
+        if (paged && requestLookup.current !== pendingRequest) {
+          requestLookup.current = pendingRequest
+          void archive.search({ requestId: pendingRequest }).then(result => {
+            if (!result || result.index === -1) {
+              if (requestLookup.current === pendingRequest) requestLookup.current = undefined
+              setPendingRequest(old => old === pendingRequest ? undefined : old)
+            }
+          })
+        } else if (!paged) setPendingRequest(undefined)
+        return
+      }
+      requestLookup.current = undefined
       follow.current = false
       if (rows.length - index > visible) { setVisible(rows.length - index); return }
       const target = [...(scroll.current?.querySelectorAll<HTMLElement>('[data-supervisor-request]') ?? [])].findLast(el => el.dataset.supervisorRequest === pendingRequest)
       target?.scrollIntoView?.({ block: 'center' }); target?.focus({ preventScroll: true })
       setPendingRequest(undefined)
-    }, [pendingRequest, rows, visible, active])
+    }, [pendingRequest, rows, visible, active, paged, archive.search])
     useEffect(() => {
       if (active && follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
     }, [messages, busy, activity.tools, activity.compaction, active])
@@ -493,14 +580,17 @@ export const Conversation = memo(
             }}>
               <Search size={15} aria-hidden="true" />
               <input autoFocus ref={field} value={query} placeholder={t('Find in conversation')} aria-label={t('Find in conversation')} onChange={e => { setQuery(e.target.value); setCursor(0) }} />
-              <small role="status">{query.trim() && (hits.length ? `${position + 1} / ${hits.length}` : t('No matching messages'))}</small>
-              <button disabled={!hits.length} aria-label={t('Previous result')} onClick={() => step(-1)}><ChevronUp size={15} /></button>
-              <button disabled={!hits.length} aria-label={t('Next result')} onClick={() => step(1)}><ChevronDown size={15} /></button>
+              <small role="status">{query.trim() && (archive.loading ? t('Loading history…') : paged && hasHit ? t('Message {position} of {total}', { position: remoteIndex + 1, total: archive.window?.total ?? 0 }) : hits.length && !paged ? `${position + 1} / ${hits.length}` : t('No matching messages'))}</small>
+              <button disabled={!hasHit || archive.loading} aria-label={t('Previous result')} onClick={() => step(-1)}><ChevronUp size={15} /></button>
+              <button disabled={!hasHit || archive.loading} aria-label={t('Next result')} onClick={() => step(1)}><ChevronDown size={15} /></button>
               <button aria-label={t('Close search')} onClick={closeFind}><X size={14} /></button>
             </div>}
             <div
               ref={scroll}
               className="conversation"
+              data-history-start={archive.window?.start}
+              data-history-end={archive.window?.end}
+              data-history-count={paged ? messages.length : undefined}
               tabIndex={-1}
               aria-label={t("Conversation")}
               onScroll={(e) => {
@@ -511,6 +601,11 @@ export const Conversation = memo(
               }}
             >
               <div className="reading-column">
+                {archive.error && <p role="alert" className="inline-error">{archive.error}</p>}
+                {paged && <div className="history-navigation">
+                  {!!archive.window?.start && <button className="load-earlier" disabled={archive.loading} onClick={() => loadHistory('older')}>{t(archive.loading ? 'Loading history…' : 'Load earlier history')}</button>}
+                  {(archive.browsing || archive.error) && <button className="load-earlier" disabled={archive.loading} onClick={() => { follow.current = true; void archive.latest(); setVisible(100) }}>{t('Return to latest')}</button>}
+                </div>}
                 {rows.length > visible && (
                   <button
                     className="load-earlier"
@@ -522,6 +617,7 @@ export const Conversation = memo(
                   </button>
                 )}
                 {rows.slice(-visible).map((row) => {
+                  if (row.kind === 'deferred') return <DeferredMessage key={row.key} message={row.message} />
                   if (row.kind === 'ending')
                     return activity.completed[row.messageKey] ? (
                       <RunEnding key={row.key} metrics={activity.completed[row.messageKey]} />
@@ -542,7 +638,9 @@ export const Conversation = memo(
                   if (row.kind === 'text')
                     return (
                       <article className="message assistant-message" data-jump-key={row.key} data-find-current={row.key === hitKey || row.key === jumpKey || undefined} key={row.key}>
-                        <Document text={row.text} />
+                        {row.executionScript
+                          ? <ExecutionScript text={row.text} rowKey={row.key} reveal={(finding && row.key === hitKey) || row.key === jumpKey} />
+                          : <Document text={row.text} />}
                       </article>
                     )
                   if (row.kind === 'notice')
@@ -625,6 +723,7 @@ export const Conversation = memo(
                     </article>
                   )
                 })}
+                {paged && archive.browsing && archive.window && archive.window.end < (history?.total ?? archive.window.total) && <button className="load-earlier" disabled={archive.loading} onClick={() => loadHistory('newer')}>{t('Load newer history')}</button>}
                 {activity.compaction && (
                   <CompactionNotice value={activity.compaction} modelProvider={modelProvider} />
                 )}
@@ -641,13 +740,14 @@ export const Conversation = memo(
                 <span aria-hidden="true">{t('Collapse all details')}</span>
               </button>
             )}
-            {away && (
+            {(away || archive.browsing) && (
               <button
                 className="jump-bottom icon-button"
                 title={t("Jump to latest")}
                 aria-label={t("Jump to latest")}
                 onClick={() => {
                   follow.current = true
+                  if (archive.browsing) { archive.latest(); setVisible(100) }
                   scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: 'smooth' })
                 }}
               >

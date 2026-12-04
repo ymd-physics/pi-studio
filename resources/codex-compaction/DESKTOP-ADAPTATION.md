@@ -22,11 +22,34 @@ Desktop adaptations:
   recognized checkpoints rather than guessing that another provider hook owns them.
 - RPC status reporting and protection against replay/compaction with a different
   model or endpoint. No translation of encrypted state to ordinary summaries.
-- Redirect rejection, whole-operation timeout, 16 MiB response limit, body cleanup,
-  capped retry delays, and corrected missing `retry-after-ms` parsing.
+- Redirect rejection, **300-second whole-operation timeout** (shared across all
+  attempts and retry waits), 16 MiB response limit, capped retry delays, and
+  corrected missing `retry-after-ms` parsing. Manual, threshold, and overflow
+  compaction use the same transport and deadline.
+- `response.completed` / `response.done` ends SSE consumption immediately; do not
+  wait for the server to close the connection or parse post-terminal bytes. Exactly
+  one encrypted compaction item is still required. EOF without a terminal event is
+  still a retryable failure. Cancellation interrupts an idle reader; body cleanup
+  is best-effort and cannot delay success, failure, or cancellation.
+- Desktop RPC allows 600 seconds for both `compact` and `prompt` acknowledgement.
+  Native prompt preflight can auto-compact before acknowledging `started`, and an
+  extension `/compact` handler can finish before acknowledging `handled`. Keeping
+  the old 120-second prompt deadline would kill a healthy 145-second compaction
+  even with the transport fix. Other RPC deadlines are unchanged.
 
 Tests: `PI_CORE_ROOT=/absolute/path/to/pi-coding-agent node --test tests/codex-compaction.test.mjs`
 from the repository root. Tests use mocked transport and native in-memory sessions.
+The offline regressions simulate a result at 145 seconds, completion with a
+connection that stays open, hanging cleanup, cancellation, retry budget exhaustion,
+fragmented UTF-8/CRLF, invalid checkpoints, and native hook admission/replay. No
+chat content, credentials, or encrypted checkpoints are added to diagnostic logs.
 `tests/codex-compaction.spec.mjs` runs the real native runtime via Electron with an
-offline transport fixture. Terminal continuation requires this adapter (alone) or
-the compatible original plugin; no extension is auto-installed in the user's Pi.
+offline transport fixture that deliberately keeps the bundled SSE connection open;
+it verifies checkpoint persistence/replay and stream cancellation. Service tests
+also cover RPC acknowledgement deadlines. These tests do not establish live Codex
+availability or reproduce the reporter's actual server timing; live confirmation
+still requires retrying the affected session. This fix is included in the new local
+1.3.0 native-terminal/Codex package; older local DMGs are retained unchanged.
+Terminal continuation requires this adapter (alone) or the compatible original
+plugin; no extension is auto-installed in the user's Pi. Existing external
+compaction hooks still take precedence; this fix does not patch their transport.

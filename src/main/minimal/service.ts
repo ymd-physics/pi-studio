@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isTheme } from '../../../packages/shared/themes'
 import { MAX_PINNED_SESSIONS, MAX_PINNED_WORKSPACES } from '../../../packages/shared/desktop'
 import type { Preferences, PiRecord, Snapshot, SessionInfo } from '../../../packages/shared/desktop'
+import { isBubbleSize } from '../../../packages/shared/bubble'
 import type { BubbleState, BubbleChoice } from '../../../packages/shared/bubble'
 import { stripAnsi } from '../../../packages/shared/ansi'
 import { discoverPi, loadSessionManager, type PiInstallation } from './runtime'
@@ -13,6 +14,7 @@ import { parseTodoWidget, projectTodos, TODO_WIDGET } from '../../../packages/sh
 import { supportsCodexFeatures } from '../../../packages/shared/codex-model'
 import { readPluginInventory } from './plugin-inventory'
 import { parseSubagentStatus, SUBAGENT_STATUS_WIDGET } from '../../../packages/shared/subagents'
+import { subagentActivity } from '../../../packages/shared/session-activity'
 import { WorkspaceAssets, assetPath, readWorkspaceImage, readWorkspacePdf } from './workspace-assets'
 import type { AttachmentInput, FileOperation } from '../../../packages/shared/assets'
 import { workspaceFsListDir, workspaceFsReadText, resolvePathUnderWorkspace } from '../workspace-fs'
@@ -72,6 +74,7 @@ export class DesktopService {
   private pathChanges = 0
   private runTimes = new Map<string, number>() // Covers live turns before the SDK writes the session file.
   private knownSessions = new Map<string, { workspace: string; info: SessionInfo }>()
+  private historyImages: Promise<unknown> = Promise.resolve()
   readonly assets = new WorkspaceAssets()
   private epoch = 0
   private lifecycle: Promise<unknown> = Promise.resolve()
@@ -106,13 +109,17 @@ export class DesktopService {
     }
     if (!['default', 'serif', 'literary'].includes(this.preferences.font!)) this.preferences.font = 'default'
     if (this.preferences.language !== 'zh-CN') this.preferences.language = 'en'
+    if (!isBubbleSize(this.preferences.bubbleSize)) this.preferences.bubbleSize = 'small'
     for (const key of ['theme', 'fixedTheme', 'dayTheme', 'nightTheme'] as const) {
       const saved: unknown = this.preferences[key]
-      if (saved === 'paper') this.preferences[key] = 'light'
+      if (saved === 'paper' || saved === 'celadon') this.preferences[key] = 'light'
       if (saved === 'dusk') this.preferences[key] = 'dark'
+      if (saved === 'snow') this.preferences[key] = 'pine'
     }
     if (!isTheme(this.preferences.theme) && this.preferences.theme !== 'system') this.preferences.theme = 'system'
     for (const key of ['dayTheme', 'nightTheme', 'fixedTheme'] as const) if (!isTheme(this.preferences[key])) delete this.preferences[key]
+    // Retired UI preference: every terminal now uses native shell input.
+    delete (this.preferences as Preferences & { terminalInputStyle?: unknown }).terminalInputStyle
     const terminalSize = this.preferences.terminalFontSize
     if (terminalSize !== 'auto' && (!Number.isInteger(terminalSize) || typeof terminalSize !== 'number' || terminalSize < 10 || terminalSize > 22)) this.preferences.terminalFontSize = 'auto'
     this.installation = await discoverPi()
@@ -155,6 +162,7 @@ export class DesktopService {
         if (size !== 'auto' && (typeof size !== 'number' || !Number.isInteger(size) || size < 10 || size > 22)) throw new Error('Terminal font size must be automatic or an integer from 10 to 22')
         this.preferences.terminalFontSize = size
       }
+      if (isBubbleSize(patch.bubbleSize)) this.preferences.bubbleSize = patch.bubbleSize
       if (patch.language === 'en' || patch.language === 'zh-CN') this.preferences.language = patch.language
       if (patch.theme === 'system' || isTheme(patch.theme)) {
         if (isTheme(this.preferences.theme)) this.preferences.fixedTheme = this.preferences.theme
@@ -258,16 +266,17 @@ export class DesktopService {
       path: s.snapshot.state.sessionFile,
       status: this.status(s),
       pendingRequests: s.pendingDialogs.size,
+      subagentActivity: s.rpc ? subagentActivity(s.snapshot.subagents) : undefined,
     }))
   }
   bubbleState(): BubbleState {
-    return { language: this.preferences.language || 'en', sessions: [...this.pool.values()].flatMap(s => {
+    return { language: this.preferences.language || 'en', size: this.preferences.bubbleSize ?? 'small', theme: { mode: this.preferences.theme || 'system', day: this.preferences.dayTheme, night: this.preferences.nightTheme }, sessions: [...this.pool.values()].flatMap(s => {
       const status = this.status(s)
       if (status === 'inactive') return []
       const req = s.pendingDialogs.values().next().value
       const first = s.snapshot.messages.find(m => m.role === 'user')?.content
-      return [{handle:s.handle, epoch:s.epoch, status, workspace:this.preferences.workspaces.find(w=>w.path===s.snapshot.workspace)?.name || basename(s.snapshot.workspace),
-        name:s.snapshot.state.sessionName || (typeof first==='string'?first:first?.find(b=>b.type==='text')?.text || '').slice(0,80),
+      return [{handle:s.handle, epoch:s.epoch, status, subagentActivity:subagentActivity(s.snapshot.subagents), workspace:this.preferences.workspaces.find(w=>w.path===s.snapshot.workspace)?.name || basename(s.snapshot.workspace),
+        name:s.snapshot.state.sessionName || s.snapshot.firstUserText || (typeof first==='string'?first:first?.find(b=>b.type==='text')?.text || '').slice(0,80),
         request:req && {id:req.id, method:req.method, title:stripAnsi(String(req.title || '')), message:stripAnsi(String(req.message || '')), options:Array.isArray(req.options)?req.options.map(String):[]}}]
     })}
   }
@@ -489,8 +498,14 @@ export class DesktopService {
         if (record.type === 'extension_ui_request' && record.method === 'setWidget' && record.widgetKey === SUBAGENT_STATUS_WIDGET) {
           const status = parseSubagentStatus(record.widgetLines?.[0])
           if (status) {
+            const previous = subagentActivity(session.snapshot.subagents)
             session.snapshot.subagents = status
             this.event({ type: 'desktop_subagents_status', desktopSession: session.handle, desktopEpoch: epoch, status })
+            const next = subagentActivity(status)
+            if (previous?.count !== next?.count || previous?.stale !== next?.stale) {
+              // Display-only: do not refresh disk history or change parent busy.
+              this.event({ type: 'desktop_session_activity', desktopSession: session.handle, desktopEpoch: epoch, sessions: this.runningSessions() })
+            }
           }
           return
         }
@@ -561,7 +576,7 @@ export class DesktopService {
     if (!rpc) throw new Error('Pi is not running. Reopen the session.')
     const [state, history, levels, commands, models, stats] = await Promise.all([
       rpc.request('get_state'),
-      rpc.request('get_messages'),
+      rpc.request(rpc.pagedHistory ? 'desktop_history_page' : 'get_messages'),
       rpc.request('get_available_thinking_levels').catch(() => ({ levels: [] })),
       rpc.request('get_commands'),
       rpc.request('get_available_models'),
@@ -586,13 +601,15 @@ export class DesktopService {
           name: state.sessionName,
           firstMessage: '',
           modified: new Date().toISOString(),
-          messageCount: history.messages.length,
+          messageCount: history.total ?? history.messages.length,
         },
       })
     session.snapshot = {
       ...old,
       state,
       messages: history.messages,
+      firstUserText: history.firstUserText,
+      history: rpc.pagedHistory ? { generation: history.generation, start: history.start, end: history.end, total: history.total } : undefined,
       contextUsage: stats?.contextUsage,
       todo: capability.availability !== 'disabled' && session.nativeTodo ? session.nativeTodo : { availability: capability.availability, total: 0, completed: 0, revision: '' },
       levels: levels.levels,
@@ -699,7 +716,43 @@ export class DesktopService {
       this.deleting.delete(path),
     )
   }
-  async command(type: string, args: Record<string, unknown> = {}, handle?: string) {
+  historyImage(handle: string, image: import('../../../packages/shared/history').HistoryImage) {
+    const session = this.selected(handle), rpc = session.rpc, epoch = session.epoch
+    this.authorize(session.snapshot.workspace)
+    if (!handle || !rpc?.pagedHistory || !image || typeof image.generation !== 'string' || typeof image.ref !== 'string')
+      return Promise.reject(new Error('History image unavailable'))
+    const read = async () => {
+      const parts: string[] = []
+      let offset = 0, total = -1, mimeType = ''
+      do {
+        if (session.rpc !== rpc || session.epoch !== epoch) throw new Error('Session changed')
+        const chunk = await rpc.request('desktop_history_image', { generation: image.generation, ref: image.ref, offset }, 10000)
+        if (!Number.isSafeInteger(chunk.total) || chunk.total < 0 || chunk.total > 24 * 1024 * 1024 ||
+            typeof chunk.data !== 'string' || chunk.data.length > 64 * 1024 ||
+            (total >= 0 && total !== chunk.total) || (offset < chunk.total && !chunk.data.length) ||
+            !/^image\/(?:png|jpe?g|gif|webp)$/i.test(chunk.mimeType)) throw new Error('Unsupported history image')
+        total = chunk.total; mimeType = chunk.mimeType
+        parts.push(chunk.data); offset += chunk.data.length
+        if (offset > total) throw new Error('Invalid history image size')
+      } while (offset < total)
+      if (session.rpc !== rpc || session.epoch !== epoch) throw new Error('Session changed')
+      return { data: parts.join(''), mimeType }
+    }
+    // Serialize image reads so many visible cards cannot retain N full-size sources.
+    const result = this.historyImages.then(read)
+    this.historyImages = result.then(() => undefined, () => undefined)
+    return result
+  }
+  async command(type: string, args: Record<string, unknown> = {}, handle?: string): Promise<any> {
+    if (['desktop_history_page', 'desktop_history_content', 'desktop_history_search', 'desktop_history_tree', 'desktop_history_requests'].includes(type)) {
+      this.assertRunning()
+      const session = this.selected(handle), rpc = session.rpc, epoch = session.epoch
+      this.authorize(session.snapshot.workspace)
+      if (!handle || !rpc?.pagedHistory) throw new Error('Paged history is unavailable')
+      const result = await rpc.request(type, args, 10000)
+      if (session.rpc !== rpc || session.epoch !== epoch) throw new Error('Session changed')
+      return result
+    }
     if (type === 'desktop_todo_page') {
       this.assertRunning()
       const s = this.selected(handle)
@@ -711,6 +764,10 @@ export class DesktopService {
     }
     if (!allowed.has(type)) throw new Error(`Unsupported desktop operation: ${type}`)
     const session = this.selected(handle)
+    if (session.rpc?.pagedHistory && ['get_messages', 'get_tree', 'get_entries'].includes(type)) {
+      const result = await this.command(type === 'get_messages' ? 'desktop_history_page' : 'desktop_history_tree', args, session.handle)
+      return type === 'get_entries' ? { ...result, entries: result.tree.map((node: any) => node.entry) } : result
+    }
     if (
       ['prompt', 'steer', 'follow_up'].includes(type) &&
       (typeof args.message !== 'string' || args.message.length > 2_000_000)
@@ -780,7 +837,9 @@ export class DesktopService {
           this.assets.retain(session.snapshot.workspace, session.handle, attachmentIds as string[])
         dispatched = true
         const rpc = session.rpc
-        const result = await rpc.request(type, nativeArgs, type === 'compact' ? 600000 : 120000)
+        // Prompt acknowledgement follows native preflight, which may compact first.
+        // Keep its deadline outside the compressor's 300-second total budget too.
+        const result = await rpc.request(type, nativeArgs, type === 'compact' || type === 'prompt' ? 600000 : 120000)
         if (type === 'set_model' && session.rpc === rpc) {
           session.snapshot = { ...session.snapshot, state: { ...session.snapshot.state, model: result } }
           if (this.current?.handle === session.handle) this.current = session.snapshot
