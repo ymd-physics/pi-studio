@@ -29,6 +29,7 @@ import { backgroundNotice, isWebTool } from './web-access'
 import { countGroupDiff } from './tool-diff'
 import { countContentLines } from './toolChangePreview'
 import { CompactionNotice } from './CompactionNotice'
+import { WorkingStatus } from './WorkingStatus'
 import {
   ImageLightbox,
   ToolImageGrid,
@@ -101,15 +102,15 @@ function Thinking({
   const running = !!timing && timing.ended === undefined
   const now = useClock(running)
   const visible = groupOpen || running || open
-  const title = running
-    ? `${t('Thinking…')} ${elapsed(now - timing.started, t)}`
-    : `${t('Thought')}${timing ? ' ' + elapsed(timing.ended! - timing.started, t) : ''}`
+  const label = t(running ? 'Thinking' : 'Thought')
+  const duration = timing ? elapsed((running ? now : timing.ended!) - timing.started) : undefined
+  const title = duration ? `${label} · ${duration}` : label
   return (
     <div className="thinking-row process-row" hidden={!visible}>
-      <button className="process-toggle" aria-expanded={open} onClick={toggle}>
+      <button className="process-toggle" aria-label={title} aria-expanded={open} onClick={toggle}>
         <ChevronRight size={14} className={open ? 'disclosure-open' : ''} />
         <Brain size={14} />
-        <span>{title}</span>
+        <span>{label}{duration && <><span className="thinking-separator" aria-hidden="true">·</span>{duration}</>}</span>
       </button>
       {visible && open && (
         <div className="process-content">
@@ -367,22 +368,13 @@ function RunEnding({ metrics }: { metrics: RunMetrics }) {
     </div>
   )
 }
-function Working({ active }: { active?: Activity['active'] }) {
-  const t = useUiText()
-  const now = useClock(!!active)
-  return (
-    <div className="working" role="status">
-      <LoaderCircle size={14} className="spin" />
-      {active ? `${t(active.phase)}… ${elapsed(now - active.started, t)}` : t('Pi is working')}
-    </div>
-  )
-}
 export const Conversation = memo(
   function Conversation({
     messages: latestMessages,
     history,
     busy,
     activity = noActivity,
+    showTokenSpeed = true,
     workspace = '',
     handle,
     active = true,
@@ -396,6 +388,7 @@ export const Conversation = memo(
     history?: HistoryWindow
     busy: boolean
     activity?: Activity
+    showTokenSpeed?: boolean
     workspace?: string
     handle?: string
     active?: boolean
@@ -728,7 +721,7 @@ export const Conversation = memo(
                   <CompactionNotice value={activity.compaction} modelProvider={modelProvider} />
                 )}
                 {(busy || activity.active) && activity.compaction?.status !== 'running' && (
-                  <Working active={activity.active} />
+                  <WorkingStatus active={activity.active} speed={activity.speed} foreground={active} showSpeed={showTokenSpeed} />
                 )}
               </div>
             </div>

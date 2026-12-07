@@ -19,9 +19,25 @@ export function createSubagentProjection() {
     } else endTimes.delete(card.id)
     return card
   }
-  function acceptSnapshot(snapshot, now = Date.now()) {
+  function acceptSnapshot(snapshot, now = Date.now(), workflowSummaries = []) {
     if (snapshot?.kind !== 'pi-subagents.async-status-snapshot' || snapshot.version !== 1 || !Array.isArray(snapshot.runs)) return false
     const cards = [], seen = new Set()
+    let recovered = 0
+    const runs = snapshot.runs.map(run => {
+      const summary = workflowSummaries.find(s => s?.version === 1 && s.workflowRunId === run?.id && Array.isArray(s.children))
+      if (!summary || run.kind !== 'workflow') return run
+      const children = [...(Array.isArray(run.children) ? run.children : [])], ids = new Set(children.map(c => c?.id))
+      for (const row of summary.children.slice(0, 128)) {
+        if (children.length >= 64) break
+        if (typeof row?.childId !== 'string' || !Object.hasOwn(states, row.state) || ids.has(row.childId) || ids.has(row.runId)) continue
+        ids.add(row.childId)
+        const duration = time(row.activity?.durationMs)
+        children.push({ id: row.childId, kind: 'step', agent: row.agent, label: row.childId, state: row.state,
+          model: row.model, thinking: row.thinking, supplemental: true,
+          startedAt: duration === undefined ? undefined : Math.max(0, now - duration), activity: row.activity })
+      }
+      return { ...run, children }
+    })
     function visit(node, parent, root, depth = 0) {
       if (!node || depth > 4 || cards.length >= 128 || node.kind === 'host-step' || typeof node.id !== 'string') return
       const id = parent ? `${parent}/${text(node.id, 200)}` : `async:${text(node.id, 200)}`
@@ -41,16 +57,17 @@ export function createSubagentProjection() {
       const card = stamp({ id, name: text(node.agent || node.label, 100) || 'Subagent',
         state, model: text(node.model, 160), thinking: text(node.thinking, 30),
         task: asyncTasks.get(root.id) || (node.agent && node.label !== node.agent ? text(node.label) : undefined),
-        startedAt: time(node.startedAt) ?? time(root.startedAt), endedAt: time(node.endedAt),
+        startedAt: time(node.startedAt) ?? (node.supplemental ? undefined : time(root.startedAt)), endedAt: time(node.endedAt),
         activity: [text(activity.state, 80), text(activity.currentTool, 120), Number.isFinite(activity.toolCount) ? `${activity.toolCount} tools` : undefined].filter(Boolean).join(' · ') || undefined,
         parentId: parent,
       }, now)
       cards.push(card)
+      if (node.supplemental) recovered++
       for (const child of children.slice(0, 64)) visit(child, id, root, depth + 1)
     }
-    for (const run of snapshot.runs.slice(0, 128)) visit(run, undefined, run)
+    for (const run of runs.slice(0, 128)) visit(run, undefined, run)
     asyncCards = cards
-    omitted = Object.values(snapshot.omitted || {}).filter(Number.isFinite).reduce((a, b) => a + Math.max(0, b), 0)
+    omitted = Math.max(0, (time(snapshot.omitted?.children) ?? 0) - recovered) + (time(snapshot.omitted?.runs) ?? 0)
     return true
   }
   function tool(event, now = Date.now()) {
@@ -139,7 +156,7 @@ export function createSubagentProjection() {
 
 export function bindSubagentStatus(pi) {
   const projection = createSubagentProjection()
-  let ctx, ready = false, stopped = false, inFlight = false, timer, lastKey = '', cancelRequest
+  let ctx, ready = false, stopped = false, inFlight = false, pending = false, timer, lastKey = '', cancelRequest
   const offs = []
   const publish = error => {
     if (!ctx || stopped) return
@@ -149,11 +166,13 @@ export function bindSubagentStatus(pi) {
     if (lastKey !== key) { lastKey = key; ctx.ui.setWidget(STATUS_WIDGET, [JSON.stringify(status)]) }
   }
   const schedule = () => {
-    if (stopped || !ctx || !ready || timer) return
+    if (stopped || !ctx || !ready) return
+    if (inFlight) { pending = true; return }
+    if (timer) return
     timer = setTimeout(() => { timer = undefined; void refresh() }, 500)
     timer.unref?.()
   }
-  const requestStatus = () => new Promise((resolve, reject) => {
+  const requestStatus = params => new Promise((resolve, reject) => {
     const requestId = randomUUID()
     const off = pi.events.on(`subagents:rpc:v1:reply:${requestId}`, reply => {
       cleanup()
@@ -162,20 +181,38 @@ export function bindSubagentStatus(pi) {
     const timeout = setTimeout(() => { cleanup(); reject(new Error('Native status timed out')) }, 1500)
     const cleanup = () => { clearTimeout(timeout); off(); cancelRequest = undefined }
     cancelRequest = () => { cleanup(); reject(new Error('Session closed')) }
-    pi.events.emit('subagents:rpc:v1:request', { version: 1, requestId, method: 'status' })
+    pi.events.emit('subagents:rpc:v1:request', { version: 1, requestId, method: 'status', ...(params ? { params } : {}) })
   })
   async function refresh() {
     if (!ready || !ctx || stopped || inFlight) return
     inFlight = true
+    let activeRoots = false
     try {
       const data = await requestStatus()
       if (stopped) return
-      if (!projection.acceptSnapshot(data?.asyncSnapshot)) throw new Error('Unsupported native status format')
+      const snapshot = data?.asyncSnapshot, summaries = []
+      if (!projection.acceptSnapshot(snapshot)) throw new Error('Unsupported native status format')
+      activeRoots = snapshot.runs.some(run => run && ['running', 'queued'].includes(run.state))
+      // The public snapshot caps each workflow at eight children. Only when it
+      // reports truncation, ask the plugin for exact workflow summaries; never
+      // parse human text, import plugin internals or read its artifacts ourselves.
+      if (snapshot.omitted?.children > 0) {
+        for (const run of snapshot.runs.filter(run => run?.kind === 'workflow').slice(0, 4)) {
+          try {
+            const detail = await requestStatus({ id: run.id })
+            if (stopped) return
+            const summary = detail?.details?.workflowChildren
+            if (summary?.workflowRunId === run.id) summaries.push(summary)
+          } catch { if (stopped) return } // publish the bounded snapshot as incomplete
+        }
+        projection.acceptSnapshot(snapshot, Date.now(), summaries)
+      }
       publish()
     } catch (error) { if (!stopped) publish(error.message) }
     finally {
       inFlight = false
-      if (!stopped && projection.snapshot().agents.some(a => ['running', 'queued', 'waiting', 'complete'].includes(a.state))) {
+      if (!stopped && pending) { pending = false; schedule() }
+      else if (!stopped && (activeRoots || projection.snapshot().agents.some(a => ['running', 'queued', 'waiting', 'complete'].includes(a.state)))) {
         timer ||= setTimeout(() => { timer = undefined; void refresh() }, 2000)
         timer.unref?.()
       }

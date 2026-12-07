@@ -1,6 +1,6 @@
 import { useUiText } from './language'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { ArrowDownToLine, ArrowUpFromLine, ChevronLeft, ClipboardPaste, Copy, ExternalLink, FilePlus, Folder, FolderOpen, FolderPlus, Link2, Pencil, Terminal, Trash2, X, type LucideIcon } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, ChevronLeft, ClipboardPaste, Copy, ExternalLink, FilePlus, Folder, FolderOpen, FolderPlus, Link2, Pencil, RefreshCw, Terminal, Trash2, X, type LucideIcon } from 'lucide-react'
 import { FileImagePreview, isPreviewImage } from './FileImagePreview'
 import { FilePageIcon } from './FilePageIcon'
 import type { FileEntry } from '../../../../packages/shared/desktop'
@@ -63,6 +63,7 @@ export function Files({
     }
   }, [menu])
   const [entries, setEntries] = useState<FileEntry[]>([])
+  const [listing, setListing] = useState(false)
   const [file, setFile] = useState('')
   const [unsupported, setUnsupported] = useState('')
   const [saved, setSaved] = useState('')
@@ -91,6 +92,7 @@ export function Files({
   useEffect(() => {
     if (!active) { setMenu(undefined); setNaming(undefined); setDragging(false); return }
     let current = true
+    setListing(true)
     window.desktop
       .files(directory, handle)
       .then((data) => {
@@ -99,6 +101,7 @@ export function Files({
       .catch((e) => {
         if (current) setError(String(e))
       })
+      .finally(() => { if (current) setListing(false) })
     return () => {
       current = false
     }
@@ -290,6 +293,7 @@ export function Files({
       <div className="panel-heading">
         <strong>{t("Files")}</strong>
         <div className="file-heading-actions">
+          <button className="icon-button" disabled={listing || saving} aria-busy={listing} title={t('Refresh current folder')} aria-label={t('Refresh current folder')} onClick={() => { setError(''); setRefresh(value => value + 1) }}><RefreshCw size={15} className={listing ? 'spin' : undefined}/></button>
           <button className="icon-button" disabled={!handle || saving} title={t('New file…')} aria-label={t('New file…')} onClick={() => setNaming({type:'create', folder:false, name:''})}><FilePlus size={15}/></button>
           <button className="icon-button" disabled={!handle || saving} title={t('New folder…')} aria-label={t('New folder…')} onClick={() => setNaming({type:'create', folder:true, name:''})}><FolderPlus size={15}/></button>
           <button className="icon-button" disabled={!handle || saving} title={openFolderLabel} aria-label={openFolderLabel} onClick={() => void operate('openFolder')}><FolderOpen size={15}/></button>

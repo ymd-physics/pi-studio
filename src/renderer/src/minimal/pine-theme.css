@@ -73,6 +73,15 @@
 :root[data-theme='pine'] .prose td { background: transparent; }
 /* Unboxed process labels need stronger ink now that the reading mist is lighter. */
 :root[data-theme='pine'] .reading-column { --secondary: #293e37; --muted: #293e37; }
+/* Let the subagent heading sit in the mist, without opaque label cutouts.
+   Hide the rule behind it rather than letting it cross the transparent text. */
+:root[data-theme='pine'] .subagent-focus { border-top-color: transparent; }
+:root[data-theme='pine'] .subagent-focus-header strong,
+:root[data-theme='pine'] .subagent-focus-counts,
+:root[data-theme='pine'] .subagent-focus-pager { background: transparent; }
+:root[data-theme='pine'] .subagent-focus .subagent-focus-attention { background: color-mix(in srgb, var(--attention) 10%, transparent); }
+:root[data-theme='pine'] .subagent-focus button:enabled:hover { background: #40645114; }
+:root[data-theme='pine'] .subagent-focus button:disabled:hover { background: transparent; }
 /* Fade the header into the same forest instead of ending at a hard horizontal edge. */
 :root[data-theme='pine'] .topbar {
   position: relative;

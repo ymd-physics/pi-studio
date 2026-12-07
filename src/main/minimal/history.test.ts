@@ -53,12 +53,46 @@ describe('bounded native history', () => {
     messages = messages.map((m, i) => i === 2 ? { ...m, content: 'Actual context edit' } : m)
     expect(() => reader.page({ generation: first.generation })).toThrow(/changed/)
   })
+  it('keeps cursors and image refs when a streamed custom message receives its persistence timestamp', () => {
+    const custom = { role: 'custom', timestamp: 1000, customType: 'notice', display: true, details: undefined,
+      content: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }] }
+    let messages: any[] = [...Array.from({ length: 80 }, (_, i) => message(i)), custom]
+    const reader = createHistoryReader(() => messages)
+    const first = reader.page()
+    const image = first.messages.at(-1).content[0].desktopImage
+    // Native message_end exposes the original object, then persists it. A later
+    // boundary rebuild assigns the entry timestamp, not the original event time.
+    messages = [...messages.slice(0, -1), { ...custom, timestamp: 1040 }]
+    expect(reader.page({ generation: first.generation, before: first.start }).end).toBe(first.start)
+    expect(reader.image(image).data).toBe('AAAA')
+    expect(custom.timestamp).toBe(1000)
+    messages = [...messages.slice(0, -1), { ...custom, timestamp: 1040, content: [{ type: 'text', text: 'Actually edited' }] }]
+    expect(() => reader.page({ generation: first.generation })).toThrow(/changed/)
+  })
+  it.each([
+    { customType: 'other' },
+    { display: false },
+    { details: { requestId: 'different' } },
+    { content: [{ type: 'image', mimeType: 'image/png', data: 'BBBB' }] },
+  ])('still rejects changed custom payloads/identity: %j', change => {
+    let messages: any[] = [{ role: 'custom', timestamp: 1, customType: 'notice', display: true,
+      details: { requestId: 'original' }, content: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }] }]
+    const reader = createHistoryReader(() => messages), first = reader.page()
+    messages = [{ ...messages[0], timestamp: 2, ...change }]
+    expect(() => reader.page({ generation: first.generation })).toThrow(/changed/)
+  })
+  it('does not ignore timestamps on ordinary messages', () => {
+    let messages = [message(1)]
+    const reader = createHistoryReader(() => messages), first = reader.page()
+    messages = [{ ...messages[0], timestamp: 2 }]
+    expect(() => reader.page({ generation: first.generation })).toThrow(/changed/)
+  })
   it('continues a bounded details stream after an equivalent native projection refresh', () => {
-    let messages = [{ role: 'custom', customType: 'large', content: 'x'.repeat(150000) }]
+    let messages = [{ role: 'custom', timestamp: 1, customType: 'large', content: 'x'.repeat(150000) }]
     const reader = createHistoryReader(() => messages)
     const page = reader.page(), first = reader.content({ generation: page.generation, index: 0 })
     expect(first.cursor).toBeTruthy()
-    messages = structuredClone(messages)
+    messages = structuredClone(messages).map(message => ({ ...message, timestamp: 2 }))
     expect(reader.content({ generation: page.generation, index: 0, cursor: first.cursor }).text).toHaveLength(65536)
   })
   it('exposes images only once the native message is readable, not with empty or speculative references', () => {

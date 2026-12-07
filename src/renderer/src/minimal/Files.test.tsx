@@ -4,6 +4,66 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Files } from './Files'
 vi.mock('./Markdown', () => ({ CodeBlock: () => null, Markdown: () => null }))
 afterEach(cleanup)
+it('refreshes only the current folder while preserving an unsaved editor draft', async () => {
+  let names = ['note.txt', 'removed.txt']
+  let finish: ((data: unknown[]) => void) | undefined
+  const files = vi.fn(async (path: string): Promise<any[]> => path ? names.map(name => ({ name, path: 'docs/' + name, isDirectory: false })) : [{ name: 'docs', path: 'docs', isDirectory: true }])
+  const readFile = vi.fn(async () => ({ content: 'original', revision: 'original' }))
+  window.desktop = { files, readFile, fileStamp: async () => 'unchanged' } as unknown as typeof window.desktop
+  render(<Files handle="A" close={() => {}} onDirty={() => {}} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'docs' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'note.txt' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+  const editor = screen.getByRole('textbox', { name: 'File editor' }) as HTMLTextAreaElement
+  fireEvent.change(editor, { target: { value: 'my unsaved draft' } })
+  names = ['note.txt', 'created.txt']
+  files.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const refresh = screen.getByRole('button', { name: 'Refresh current folder' }) as HTMLButtonElement
+  fireEvent.click(refresh)
+  expect(files).toHaveBeenLastCalledWith('docs', 'A')
+  expect(refresh.disabled).toBe(true)
+  expect(refresh.getAttribute('aria-busy')).toBe('true')
+  fireEvent.click(refresh)
+  expect(files).toHaveBeenCalledTimes(3)
+  await act(async () => finish!(names.map(name => ({ name, path: 'docs/' + name, isDirectory: false }))))
+  expect(await screen.findByRole('button', { name: 'created.txt' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'removed.txt' })).toBeNull()
+  expect(screen.getByRole('navigation', { name: 'Folder path' }).textContent).toContain('docs')
+  expect(editor.value).toBe('my unsaved draft')
+  expect(readFile).toHaveBeenCalledTimes(1)
+  expect(refresh.disabled).toBe(false)
+  expect(refresh.getAttribute('aria-busy')).toBe('false')
+})
+it('keeps the previous listing on refresh failure and allows a successful retry', async () => {
+  const files = vi.fn().mockResolvedValue([{ name: 'old.txt', path: 'old.txt', isDirectory: false }])
+  window.desktop = { files } as unknown as typeof window.desktop
+  render(<Files handle="A" close={() => {}} onDirty={() => {}} />)
+  await screen.findByRole('button', { name: 'old.txt' })
+  files.mockRejectedValueOnce(new Error('Directory temporarily unavailable'))
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh current folder' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('Directory temporarily unavailable')
+  expect(screen.getByRole('button', { name: 'old.txt' })).toBeTruthy()
+  files.mockResolvedValueOnce([{ name: 'new.txt', path: 'new.txt', isDirectory: false }])
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh current folder' }))
+  await screen.findByRole('button', { name: 'new.txt' })
+  expect(screen.queryByRole('button', { name: 'old.txt' })).toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+it('ignores a stale refresh response after navigating to another folder', async () => {
+  let finish: ((data: unknown[]) => void) | undefined
+  const files = vi.fn().mockResolvedValue([{ name: 'docs', path: 'docs', isDirectory: true }])
+  window.desktop = { files } as unknown as typeof window.desktop
+  render(<Files handle="A" close={() => {}} onDirty={() => {}} />)
+  const folder = await screen.findByRole('button', { name: 'docs' })
+  files.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh current folder' }))
+  files.mockResolvedValueOnce([{ name: 'nested.txt', path: 'docs/nested.txt', isDirectory: false }])
+  fireEvent.click(folder)
+  await screen.findByRole('button', { name: 'nested.txt' })
+  await act(async () => finish!([{ name: 'stale.txt', path: 'stale.txt', isDirectory: false }]))
+  expect(screen.queryByRole('button', { name: 'stale.txt' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'nested.txt' })).toBeTruthy()
+})
 it('reloads clean text but preserves a draft when the disk changes again', async () => {
   let disk = 'original'
   window.desktop = {

@@ -1758,8 +1758,17 @@ button.context-toggle:active {
   padding: 0 0 18px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  position: relative;
+  overflow: clip;
 }
+.working-label { display:inline-flex; align-items:center; gap:8px; white-space:nowrap; flex-shrink:0; }
+.working-label > svg { flex-shrink:0; }
+.working-progress,.working-speed { display:inline-flex; align-items:baseline; flex-shrink:0; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.working-separator,.thinking-separator { margin:0 6px; color:var(--muted); opacity:.65; }
+.working-speed-value { display:inline-flex; align-items:baseline; gap:4px; }
+.working-speed-number { min-width:2ch; text-align:right; color:var(--secondary); }
+.working-speed small { font-size:10px; color:var(--muted); }
+.working-speed[data-hidden=true] { position:absolute; left:0; visibility:hidden; pointer-events:none; }
 .load-earlier {
   display: block;
   margin: 0 auto 24px;

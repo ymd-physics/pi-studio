@@ -867,6 +867,7 @@ export function SessionView({
             onRefreshHistory={sync}
             busy={busy}
             activity={activity}
+            showTokenSpeed={!dialogs.length && !stopping.current}
             workspace={session.workspace}
             handle={session.handle}
             active={visible && !presentationPaused}

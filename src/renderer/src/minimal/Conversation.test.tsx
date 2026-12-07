@@ -298,7 +298,7 @@ it('bounds long custom transcripts even when native messages share a timestamp',
   fireEvent.click(screen.getByRole('button', { name: /Show earlier messages/ }))
   expect(view.container.querySelectorAll('.message')).toHaveLength(140)
 })
-it('updates live clocks without model deltas and freezes completed thought duration', () => {
+it.each(['en', 'zh-CN'] as const)('formats live and completed thinking with compact dot-separated clocks in %s', language => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] })
   const activity = emptyActivity()
   activity.active = { started: 0, phase: 'Working' }
@@ -306,15 +306,17 @@ it('updates live clocks without model deltas and freezes completed thought durat
   const history: Message[] = [
     { role: 'assistant', timestamp: 1, content: [{ type: 'thinking', thinking: '' }] },
   ]
-  const view = render(<Conversation messages={history} busy activity={activity} />)
+  const view = render(<LanguageContext.Provider value={language}><Conversation messages={history} busy activity={activity} /></LanguageContext.Provider>)
   act(() => vi.advanceTimersByTime(3000))
-  expect(screen.getByRole('button', { name: 'Thinking… 3s' })).toBeTruthy()
+  const thinking = screen.getByRole('button', { name: `${language === 'zh-CN' ? '思考中' : 'Thinking'} · 3s` })
+  expect(thinking.textContent).not.toContain('…')
+  expect(thinking.querySelector('.thinking-separator')?.textContent).toBe('·')
   expect(screen.getByRole('status').textContent).toContain('3s')
   activity.thoughts['assistant:1:thinking:0'] = { started: 0, ended: 3000 }
   activity.active = undefined
-  view.rerender(<Conversation messages={history} busy={false} activity={activity} />)
+  view.rerender(<LanguageContext.Provider value={language}><Conversation messages={history} busy={false} activity={activity} /></LanguageContext.Provider>)
   act(() => vi.advanceTimersByTime(5000))
-  expect(screen.getByRole('button', { name: 'Thought 3s' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: `${language === 'zh-CN' ? '已思考' : 'Thought'} · 3s` })).toBeTruthy()
   expect(screen.queryByRole('status')).toBeNull()
 })
 

@@ -217,6 +217,63 @@ test('persisted custom and compacted history pages survive startup hooks, new tu
   } finally { await close(app, f) }
 })
 
+test('paging during a run survives persisted timestamps on streamed extension messages', async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let hasTimestampTool = false
+  const f = await createFixture({
+    completion: body => {
+      const text = JSON.stringify(body.messages)
+      if (!text.includes('HISTORY_TIMESTAMP_RUN')) return
+      hasTimestampTool = body.messages.some(message => message.role === 'tool' && message.tool_call_id === 'timestamp-tool')
+      return hasTimestampTool ? { delta: { content: 'HISTORY_TIMESTAMP_DONE' } }
+        : { delta: { tool_calls: [{ index: 0, id: 'timestamp-tool', type: 'function',
+          function: { name: 'bash', arguments: JSON.stringify({ command: 'printf timestamp-tool-ok' }) } }] }, reason: 'tool_calls' }
+    },
+    beforeFinalChunk: async () => { if (hasTimestampTool) await gate }
+  })
+  let app
+  try {
+    await writeFile(join(f.agentDir, 'extensions/history-timestamps.ts'), `export default function(pi) {
+      let running = false;
+      pi.on('before_agent_start', event => {
+        running = event.prompt?.includes('HISTORY_TIMESTAMP_RUN');
+        if (running) return { message: { customType: 'timestamp-fixture', content: 'HISTORY_STREAMED_CUSTOM', display: true } };
+      });
+      // Native persistence happens after extension + public message_end listeners.
+      // Make its timestamp observably different, without editing any SDK state.
+      pi.on('message_end', async event => {
+        if (event.message.customType === 'timestamp-fixture') await new Promise(resolve => setTimeout(resolve, 40));
+      });
+      pi.on('turn_end', () => {
+        if (running) {
+          running = false;
+          pi.sendMessage({ customType: 'timestamp-boundary', content: 'HISTORY_BOUNDARY_NOTICE', display: true }, { triggerTurn: false });
+        }
+      });
+    }`)
+    app = await launch(f)
+    const page = await app.firstWindow(), input = page.getByRole('textbox', { name: 'Message Pi' })
+    await expect(input).toBeVisible()
+    await input.fill('/long-history'); await input.press('Enter')
+    await expect(page.getByText('History item 139', { exact: true })).toBeAttached()
+    const snapshot = await page.evaluate(() => window.desktop.snapshot())
+    await input.fill('HISTORY_TIMESTAMP_RUN'); await input.press('Enter')
+    await expect(page.getByText('HISTORY_BOUNDARY_NOTICE', { exact: true })).toBeAttached()
+    await expect(page.getByRole('button', { name: 'Stop generation' })).toBeVisible()
+    // No return-to-latest or snapshot retry: the same initial cursor must work.
+    const fresh = await page.evaluate(handle => window.desktop.command('desktop_history_page', {}, handle), snapshot.handle)
+    expect(fresh.generation).toBe(snapshot.history.generation)
+    await page.getByRole('button', { name: 'Load earlier history', exact: true }).click()
+    await expect.poll(async () => Number(await page.locator('.conversation:visible').getAttribute('data-history-start'))).toBeLessThan(snapshot.history.start)
+    await expect(page.getByText(/History changed; return to latest messages/)).toHaveCount(0)
+    release()
+    await expect(page.getByRole('button', { name: 'Stop generation' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Return to latest' }).click()
+    await expect(page.getByText('HISTORY_TIMESTAMP_DONE', { exact: true })).toBeAttached()
+  } finally { release(); await close(app, f) }
+})
+
 test('opt-in private transcript copy opens in an isolated Studio profile without changing the source', async () => {
   test.skip(!process.env.PI_STUDIO_SESSION_PROBE_COPY, 'Private local evidence only; never a committed fixture')
   const source = process.env.PI_STUDIO_SESSION_PROBE_COPY

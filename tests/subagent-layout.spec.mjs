@@ -33,11 +33,27 @@ test('Task docket separates status from the composer across states and container
     const shelf = page.getByRole('region', { name: 'Subagent activity' })
     await expect(shelf).toBeVisible()
     await input.fill('Keep this unsent draft.')
-    for (const theme of ['Light', 'Dark']) {
+    for (const theme of ['Light', 'Pine Shade', 'Dark']) {
       await page.getByRole('button', { name: 'Preferences', exact: true }).click()
       await page.getByRole('button', { name: /^Theme/ }).click()
       await page.getByRole('button', { name: theme, exact: true }).click()
       await page.getByRole('button', { name: 'Close preferences' }).click()
+      const headingSurfaces = await shelf.evaluate(el => ({
+        fills: ['.subagent-focus-header strong', '.subagent-focus-counts', '.subagent-focus-pager'].map(selector => getComputedStyle(el.querySelector(selector)).backgroundColor),
+        rule: getComputedStyle(el).borderTopColor
+      }))
+      if (theme === 'Pine Shade') {
+        expect(headingSurfaces.fills).toEqual(Array(3).fill('rgba(0, 0, 0, 0)'))
+        expect(headingSurfaces.rule).toBe('rgba(0, 0, 0, 0)')
+        const next = shelf.getByRole('button', { name: 'Next agent' })
+        await next.hover()
+        await expect(next).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+        await input.hover()
+        await expect(next).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+      } else {
+        for (const fill of headingSurfaces.fills) expect(fill).not.toBe('rgba(0, 0, 0, 0)')
+        expect(headingSurfaces.rule).not.toBe('rgba(0, 0, 0, 0)')
+      }
       for (const width of [1200, 680]) {
         await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 820), width)
         // Step through every retained state, including missing timing and off-page attention.

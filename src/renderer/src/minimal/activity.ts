@@ -2,6 +2,7 @@ import type { Message, PiRecord } from '../../../../packages/shared/desktop'
 import { messageKey, type ToolState } from './presentation'
 import { applyMessageEvent } from './transcript'
 import { stripAnsi } from '../../../../packages/shared/ansi'
+import { TokenSpeedTracker, type StreamingSpeed } from './token-speed'
 
 export interface CompactionActivity {
   started?: number
@@ -35,6 +36,7 @@ export interface RunMetrics {
 export interface Activity {
   compaction?: CompactionActivity
   active?: { started: number; phase: string }
+  speed?: StreamingSpeed
   thoughts: Record<string, { started: number; ended?: number }>
   tools: Record<string, { status: ToolState; result?: Message; args?: unknown }>
   completed: Record<string, RunMetrics>
@@ -54,6 +56,7 @@ export function elapsed(ms: number, t?: ReturnType<typeof import('../../../../pa
  */
 export class ActivityTracker {
   private state = emptyActivity()
+  private speed = new TokenSpeedTracker()
   private run?: RunMetrics
   private agentStarted = false
   private lastAssistant?: string
@@ -64,14 +67,17 @@ export class ActivityTracker {
   private occurrences = new Map<string, number>()
   constructor(private now: () => number = () => performance.now()) {}
   view(): Activity {
+    const speed = this.speed.snapshot()
     return {
       ...this.state,
+      ...(speed ? { speed } : {}),
       thoughts: { ...this.state.thoughts },
       tools: { ...this.state.tools },
       completed: { ...this.state.completed },
     }
   }
   reset() {
+    this.speed.reset()
     this.state = emptyActivity()
     this.run = undefined
     this.turn = undefined
@@ -85,6 +91,7 @@ export class ActivityTracker {
   }
   dispatch() {
     if (!this.state.active) {
+      this.speed.reset()
       this.state.active = { started: this.now(), phase: 'Working' }
       this.run = { totalMs: 0, generationMs: 0, stallMs: 0, stallCount: 0 }
       this.agentStarted = false
@@ -97,12 +104,14 @@ export class ActivityTracker {
   handled() {
     // An extension/input hook handled the command without starting an agent loop.
     if (!this.agentStarted) {
+      this.speed.reset()
       this.state.active = undefined
       this.run = undefined
     }
     return this.view()
   }
   private closeTurn() {
+    this.speed.reset()
     if (this.turn?.first !== undefined && this.turn.ended !== undefined && this.run)
       this.run.generationMs += Math.max(0, this.turn.ended - this.turn.started)
     this.turn = undefined
@@ -226,6 +235,7 @@ export class ActivityTracker {
       }
     }
     if (event.type === 'auto_retry_start' || compactStart) {
+      this.speed.reset()
       if (this.state.active)
         this.state.active = {
           ...this.state.active,
@@ -235,9 +245,12 @@ export class ActivityTracker {
     if (event.type === 'auto_retry_end' || compactEnd) {
       if (this.state.active) this.state.active = { ...this.state.active, phase: 'Working' }
     }
+    if (event.type === 'tool_execution_start' ||
+      (event.type === 'extension_ui_request' && ['confirm', 'select', 'input', 'editor'].includes(event.method))) this.speed.reset()
     // Pi 1.5 RPC strips message/partial from updates: rebuild the active assistant
     // using the same native delta reducer as the transcript before observing clocks.
     if (event.type === 'message_start' && event.message?.role === 'assistant') {
+      this.speed.reset()
       this.streaming = event.message
       const base = messageKey(event.message)
       const occurrence = this.occurrences.get(base) || 0
@@ -287,6 +300,8 @@ export class ActivityTracker {
         const wall = Date.now()
         const arrival = (stamp: unknown) => typeof stamp === 'number' ? Math.max(this.turn!.started, now - Math.max(0, wall-stamp)) : now
         const first = arrival(event.desktopFirstDelta), last = arrival(event.desktopLastDelta)
+        if (typeof stream.delta === 'string' && this.state.active?.phase === 'Working')
+          this.speed.add(stream.delta, first, last)
         this.turn.first ??= first
         this.run.ttftMs ??= this.turn.first - this.turn.started
         if (this.turn.lastDelta !== undefined) {
@@ -300,6 +315,7 @@ export class ActivityTracker {
         if (last > first) this.turn.inStall = false
         this.turn.lastDelta = last
       }
+      if (event.type === 'message_end') this.speed.reset()
       if (event.type === 'message_end' && this.run && !this.seen.has(key)) {
         this.seen.add(key)
         if (this.turn) this.turn.ended = now

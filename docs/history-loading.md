@@ -118,6 +118,41 @@ delivered DMGs and installed `/Applications/Pi Studio.app` are not overwritten.
 - The local history/navigation fix keeps application version **1.3.0**. It does
   not integrate the deferred forest theme, install the app or publish a release.
 
+## Streamed custom-message timestamp follow-up (1.3.1)
+
+An additional intermittent invalidation was reproduced with the installed native
+Pi runtime. A custom message delivered through the agent loop (a queued extension
+or subagent notification, a trigger-turn custom message, or a before-agent-start
+message) is emitted to public listeners before `appendCustomMessageEntry` persists
+it. Its in-memory event timestamp and persistence timestamp can differ. A later
+boundary/custom-message append refreshes finalized context, replacing that message
+with its canonical projection. The old comparison treated the timestamp-only
+normalization as a context replacement and rotated the history generation. During
+a still-running turn the renderer could retain the old cursor until settlement;
+returning to latest happened to refresh it, explaining the intermittent recovery.
+
+The history comparator now ignores **only custom-message timestamps** while still
+comparing their complete remaining payload. This is shared by revision detection,
+details continuation and direct-custom canonical lookup. It does not rewrite
+native timestamps, suppress errors, remove generation validation, or automatically
+retry stale indexes. Different content, details, custom type, display flag, other
+message timestamps, compaction and positional replacement remain invalidations.
+Existing message/page/image byte budgets are unchanged.
+
+A new deterministic Electron test sends a real native before-agent-start custom
+message, delays its native persistence via an extension message-end hook, then
+appends a notice after a tool turn to force projection rebuilding. The next model
+response is held open while the original cursor loads older history. Before the
+fix its generation changes; after the fix it remains usable with no snapshot
+retry or return-to-latest action. The provider is the isolated localhost fixture;
+no real user transcript, credentials or delegated agents are involved.
+
+Validation: typecheck and build pass; 48 focused history/lifecycle unit tests pass;
+9 focused desktop tests pass, covering paging, running images, startup/restart,
+navigation and compaction. One opt-in private-transcript test is skipped. This
+closes the reproduced timestamp-normalization cause; it is not a claim that every
+possible third-party extension context edit has been exercised.
+
 ## Validation
 
 ```sh

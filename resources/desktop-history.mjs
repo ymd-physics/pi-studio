@@ -2,6 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { HISTORY_PAGE_COUNT, HISTORY_PAGE_BYTES, HISTORY_MESSAGE_BYTES, HISTORY_CHUNK_CHARS } from '../packages/shared/history.ts'
 
+// A streamed custom message is persisted after its public message_end. Native
+// projection rebuilds then replace its event timestamp with the entry timestamp.
+// This metadata normalization doesn't move indexes or change readable payloads.
+function sameHistoryMessage(a, b) {
+  if (a?.role === 'custom' && b?.role === 'custom') return isDeepStrictEqual(
+    { ...a, timestamp: undefined }, { ...b, timestamp: undefined },
+  )
+  return isDeepStrictEqual(a, b)
+}
+
 // UI projection only. Never replace agent.state.messages or its model context.
 export function createHistoryReader(getMessages, getEntries = () => []) {
   let generation = randomUUID(), previous = [], streams = new Map()
@@ -10,7 +20,7 @@ export function createHistoryReader(getMessages, getEntries = () => []) {
     // Native projection rebuilds create fresh custom/summary/context-edit
     // objects. Identity alone is not a history revision; compare changed refs
     // semantically, without serializing or copying large image/text payloads.
-    if (previous.length > messages.length || previous.some((message, i) => message !== messages[i] && !isDeepStrictEqual(message, messages[i]))) {
+    if (previous.length > messages.length || previous.some((message, i) => message !== messages[i] && !sameHistoryMessage(message, messages[i]))) {
       generation = randomUUID()
       streams.clear()
     }
@@ -160,7 +170,7 @@ export function createHistoryReader(getMessages, getEntries = () => []) {
     if (args.cursor) {
       stream = streams.get(args.cursor)
       streams.delete(args.cursor)
-      if (!stream || (stream.message !== messages[i] && !isDeepStrictEqual(stream.message, messages[i])) || Date.now() - stream.at > 15 * 60_000) throw new Error('Content page expired; reopen details')
+      if (!stream || (stream.message !== messages[i] && !sameHistoryMessage(stream.message, messages[i])) || Date.now() - stream.at > 15 * 60_000) throw new Error('Content page expired; reopen details')
     } else stream = { message: messages[i], iterator: json(messages[i]), rest: '', at: Date.now() }
     let text = '', done = false
     while (text.length < HISTORY_CHUNK_CHARS) {
@@ -235,9 +245,7 @@ export function createHistoryReader(getMessages, getEntries = () => []) {
         // original custom object. The canonical tail has a persistence-assigned
         // timestamp; don't mistake this finalized event for an unreadable draft.
         const tail = messages.at(-1)
-        if (tail?.role === 'custom' && isDeepStrictEqual(
-          { ...tail, timestamp: undefined }, { ...event.message, timestamp: undefined },
-        )) i = messages.length - 1
+        if (tail?.role === 'custom' && sameHistoryMessage(tail, event.message)) i = messages.length - 1
       }
       // Keep start/end timestamps paired. A custom persistence timestamp can
       // differ from its emitted timestamp; only its readable index is adopted.

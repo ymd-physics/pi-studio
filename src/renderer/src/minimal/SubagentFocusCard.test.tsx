@@ -118,6 +118,18 @@ it('starts a fresh completion interval when an unknown child later reports succe
   advance(1_000)
   expect(screen.queryByRole('region')).toBeNull()
 })
+it('keeps an explicit incomplete-state notice when every reported child has expired', () => {
+  const limited = { ...status(agent('done', { state: 'complete', endedAt: 1000 })), omitted: 2 }
+  const view = render(<SubagentFocusCard active status={limited} />)
+  expect(screen.getByRole('region', { name: 'Subagent activity' })).toBeTruthy()
+  expect(screen.getByText(/2 more not reported/)).toBeTruthy()
+  expect(screen.getByText('The native status snapshot is incomplete. Missing entries are not counted as finished.')).toBeTruthy()
+  expect(screen.queryByRole('article')).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
+  view.rerender(<SubagentFocusCard active status={{ ...limited, omitted: 0 }} />)
+  expect(screen.queryByRole('region')).toBeNull()
+})
+
 it('hides absent/unavailable plugins, but labels errors after known data as stale', () => {
   const { rerender } = render(<SubagentFocusCard active status={undefined} />)
   expect(screen.queryByRole('region')).toBeNull()

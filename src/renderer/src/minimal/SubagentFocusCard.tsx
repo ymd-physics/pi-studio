@@ -52,7 +52,12 @@ export function SubagentFocusCard({ status, active, requestForAgent, onRequest }
     if (agent && selectedId !== agent.id) setSelectedId(agent.id)
   }, [agent?.id, selectedId])
 
-  if (!active || !agent) return null
+  if (!active) return null
+  const incomplete = snapshot?.omitted ? <div className="subagent-focus-stale" role="status">{t('The native status snapshot is incomplete. Missing entries are not counted as finished.')}</div> : null
+  if (!agent) return snapshot?.omitted ? <section className="subagent-focus" aria-label={t('Subagent activity')}>
+    <div className="subagent-focus-header"><strong>{t('Subagents')}</strong><span className="subagent-focus-counts">{t('{count} more not reported', { count: snapshot.omitted })}</span></div>
+    {incomplete}
+  </section> : null
   const Icon = icons[agent.state]
   const end = terminal(agent) ? (observedEnds.get(agent.id)?.state === agent.state ? observedEnds.get(agent.id)!.time : timestamp(agent.endedAt) ?? now) : timestamp(agent.endedAt) ?? (status?.error ? snapshot?.updatedAt ?? now : now)
   const start = timestamp(agent.startedAt)
@@ -88,6 +93,7 @@ export function SubagentFocusCard({ status, active, requestForAgent, onRequest }
         </div>
       </div>
       {status?.error && <div className="subagent-focus-stale" role="status">{t("Stale subagent status —") + ' '}{status.error}</div>}
+      {incomplete}
       <article className="subagent-focus-card" data-state={agent.state}>
         <div className="subagent-focus-top">
           <span className="subagent-focus-icon"><Icon className={agent.state === 'running' ? 'subagent-focus-spin' : undefined} aria-hidden="true" /></span>

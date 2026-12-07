@@ -32,6 +32,31 @@ The list/summary icon shares one SVG: three equally sized solid dots rotate at a
 
 Adding the fifth summary category requires compact spacing at narrow sidebar widths. All counts, the workspace pin and the overflow menu remain; the name can ellipsize. Real desktop regressions cover the available themes at 190/220/250/300/360px with a pinned, long workspace name.
 
+## 1.3.1：超过八个工作流子任务时的遗漏
+
+原生 pi-subagents 0.87.0 的公开 `asyncSnapshot` 默认每层最多八个节点，按工作流顺序截断。
+已用其原生投影函数复现：前八个 thinker 全部完成、后两个 reviewer 运行时，快照仅包含
+八个已完成项及 `omitted.children: 2`；旧版在这些项过期后不显示任何列表，也漏掉不完整提示。
+
+- 只有快照明确报告子节点截断时，桥接才通过公开 RPC `status({ id })` 查询对应工作流；
+  每轮最多四个工作流，合并版本为 1、`workflowRunId` 精确匹配的 `details.workflowChildren`。
+  这类定向查询由插件读取自己的状态；Studio 不导入插件内部模块、直接读取运行目录或解析人类文本。
+- 只补充快照缺失的明确子任务，按 workflow key / 已物化 run id 去重，保留原有 64 子节点、
+  128 总卡片上限；未补全的数量继续显示为未上报。不将顶层容量计数、通知或模型文字当作运行证据。
+- 补充项沿用原生状态、模型和思考强度；没有子任务时长时不冒用整个工作流的开始时间。
+  这不改变启动、停止、父会话忙碌判断或子代理完成通知。
+- 已知工作流仍运行时，即使可见卡片为零也继续原有刷新；保留读取期间到达的 jobs-changed
+  更新，结束后补刷。正常无截断、空闲状态不增加定向读取或持续轮询。
+- 若插件未返回可用明细，即使所有已知卡片均已过期，也保留「状态快照不完整」提示，
+  不把缺失任务当作完成。超过查询/卡片边界、未提供结构化明细的插件仍可能只显示不完整提示。
+
+本轮类型检查、构建和四个相关单测文件 **30 项**通过；三个相关桌面用例通过，覆盖
+10 个子任务的原生桥接/后端/列表链路、失败降级与恢复、完成后消失、未发草稿保留，
+以及原有布局、隐藏会话、侧栏/浮窗同步。测试使用隔离的公开 API 形状和本地提供者，
+不启动真实子代理或访问科研会话。未重跑无关完整套件。
+
+版本提升为 **1.3.1**，本轮仅本地打包，不更新 GitHub 已发布的 1.3.0。
+
 ## Verification
 
 - Shared projection tests cover unresolved/terminal states, stale status, closed parents and priority.
