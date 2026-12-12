@@ -1,4 +1,5 @@
 import { useUiText } from './language'
+import { usePasteDraft } from './usePasteDraft'
 import { useEffect, useState, type RefObject } from 'react'
 import { ArrowUp, Square, Paperclip, X, FileText } from 'lucide-react'
 import { TodoButton } from './TodoButton'
@@ -59,6 +60,7 @@ export function Composer({
   run,
 }: Props) {
   const t = useUiText()
+  const pasteDraft = usePasteDraft(draft, setDraft, JSON.stringify([session.handle, session.workspace, session.state.sessionFile]), inputRef)
   const [suggestion, setSuggestion] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [dropped, setDropped] = useState<{file: File; path: string}[]>([])
@@ -100,7 +102,7 @@ export function Composer({
       el.style.height = `${Math.min(240, el.scrollHeight)}px`
     }
     setSuggestion(0)
-  }, [draft, inputRef])
+  }, [pasteDraft.text, inputRef])
 
   const statusText = Object.values(statuses).filter(Boolean).join(' · ')
   return (
@@ -203,17 +205,25 @@ export function Composer({
           aria-label={t("Message Pi")}
           placeholder={t("Ask anything, or / for commands")}
           rows={2}
-          value={draft}
+          value={pasteDraft.text}
           disabled={loading}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={pasteDraft.onChange}
+          onDoubleClick={pasteDraft.onDoubleClick}
+          onCopy={e => pasteDraft.copy(e)}
+          onCut={e => pasteDraft.copy(e, true)}
           onPaste={(e) => {
-            if (!attach || loading || sending) return
-            // Let the textarea paste ordinary text itself, preserving its native undo history.
+            if (loading || sending) return
+            // Short text keeps normal native paste/undo; large text is a compact
+            // presentation of the same plain-text draft, not an attachment.
             const types = e.clipboardData.types
             // Editors can include private metadata; only attachment formats need interception.
             const hasAttachment = types.includes('Files') || types.some(type => type.startsWith('image/')) ||
               (types.includes('text/uri-list') && /^file:/im.test(e.clipboardData.getData('text/uri-list')))
-            if (types.includes('text/plain') && !hasAttachment) return
+            if (types.includes('text/plain') && !hasAttachment) {
+              if (pasteDraft.paste(e.clipboardData.getData('text/plain'))) e.preventDefault()
+              return
+            }
+            if (!attach) return
             e.preventDefault()
             const text = e.clipboardData.getData('text/plain')
             const input = e.currentTarget
@@ -228,7 +238,7 @@ export function Composer({
             })
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
+            if (e.nativeEvent.isComposing || pasteDraft.onKeyDown(e)) return
             if (suggestions.length && ['ArrowDown', 'ArrowUp', 'Tab'].includes(e.key)) {
               e.preventDefault()
               if (e.key === 'Tab') setDraft(`/${suggestions[suggestion]?.name || suggestions[0].name} `)
@@ -343,6 +353,12 @@ export function Composer({
         </span>
       </div>
       </div>
+      {pasteDraft.preview && <div className="modal-shade" onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); pasteDraft.closePreview() } }}>
+        <div className="dialog pasted-text-dialog" role="dialog" aria-modal="true" aria-label={t('Pasted text')}>
+          <div className="panel-heading"><strong>{t('Pasted text')}</strong><button type="button" className="icon-button" aria-label={t('Close pasted text')} onClick={pasteDraft.closePreview}><X size={16}/></button></div>
+          <textarea autoFocus readOnly aria-label={t('Pasted text content')} value={pasteDraft.preview}/>
+        </div>
+      </div>}
     </>
   )
 }

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { createRef } from 'react'
+import { createRef, useRef, useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Composer } from './Composer'
+import { LanguageContext } from './language'
 import type { Snapshot } from '../../../../packages/shared/desktop'
 import type { CodexUsageSnapshot } from '../../../../packages/shared/codex-usage'
 
@@ -32,6 +33,46 @@ function props() {
     run: vi.fn(async () => {}),
   }
 }
+function DraftComposer({ saved, file = 'session-A' }: { saved: (text: string) => void; file?: string }) {
+  const [draft, setDraft] = useState('')
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const p = props()
+  return <Composer {...p} session={{ ...p.session, state: { sessionFile: file } }} inputRef={inputRef} draft={draft} setDraft={text => { saved(text); setDraft(text) }} />
+}
+it('folds large Chinese pastes while keeping a raw draft and avoiding accidental placeholder expansion', () => {
+  const saved = vi.fn(), text = '完整原文\n'.repeat(200)
+  render(<LanguageContext.Provider value="zh-CN"><DraftComposer saved={saved}/></LanguageContext.Provider>)
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement
+  fireEvent.paste(input, { clipboardData: { types: ['text/plain'], getData: () => text } })
+  expect(input.value).toMatch(/^\[粘贴 #1 · [\d,]+ 词元\]$/)
+  expect(saved).toHaveBeenLastCalledWith(text)
+  const marker = input.value
+  fireEvent.change(input, { target: { value: marker + ' ' + marker } })
+  expect(saved).toHaveBeenLastCalledWith(text + ' ' + marker)
+})
+it('leaves short ordinary text paste to Chromium and preserves attachment precedence', () => {
+  const p = props(), attach = vi.fn(async () => true)
+  render(<Composer {...p} attach={attach}/>)
+  const input = screen.getByRole('textbox')
+  expect(fireEvent.paste(input, { clipboardData: { types: ['text/plain'], getData: () => 'short text' } })).toBe(true)
+  expect(p.setDraft).not.toHaveBeenCalled()
+  fireEvent.paste(input, { clipboardData: { types: ['text/plain', 'Files'], getData: () => 'x'.repeat(2000) } })
+  expect(attach).toHaveBeenCalledTimes(1)
+  expect(p.setDraft).not.toHaveBeenCalled()
+})
+it('drops presentation references when the native session owner changes, without losing the raw draft', () => {
+  const saved = vi.fn(), text = 'raw draft '.repeat(150)
+  const view = render(<DraftComposer saved={saved}/>)
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement
+  fireEvent.paste(input, { clipboardData: { types: ['text/plain'], getData: () => text } })
+  const marker = input.value
+  expect(marker).not.toBe(text)
+  view.rerender(<DraftComposer saved={saved} file="session-B"/>)
+  expect(input.value).toBe(text)
+  fireEvent.input(input, { target: { value: marker }, inputType: 'historyUndo' })
+  expect(input.value).toBe(text)
+  expect(saved).toHaveBeenLastCalledWith(text)
+})
 it('does not send Shift+Enter or an IME composition; respects configured Enter behavior', () => {
   const p = props()
   const view = render(<Composer {...p} />)

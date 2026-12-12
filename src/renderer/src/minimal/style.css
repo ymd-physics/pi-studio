@@ -1826,6 +1826,8 @@ button.context-toggle:active {
 .composer-card textarea::placeholder {
   color: var(--muted);
 }
+.pasted-text-dialog { width: min(680px, 90vw); }
+.pasted-text-dialog > textarea { width: 100%; height: min(50vh, 400px); resize: vertical; font: inherit; line-height: 1.5; }
 .composer-controls {
   display: flex;
   align-items: center;

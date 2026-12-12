@@ -178,6 +178,60 @@ test('native hook saves/replays compatible checkpoint and current permission-fil
     globalThis.fetch = original
   }
 })
+for (const [limit, expected] of [
+  [undefined, undefined], [1, 20000], [4096, 20000], [19999, 20000],
+  [20000, 20000], [32768, 32768], [128000, 128000],
+]) {
+  test(`compaction output budget ${limit ?? 'omitted'} satisfies the trigger minimum without changing normal generation`, () => {
+    const normal = {
+      model: 'gpt-6.3-astra', reasoning: { effort: 'high' },
+      input: [{ role: 'user', content: 'Keep this context' }],
+      ...(limit === undefined ? {} : { max_output_tokens: limit }),
+    }
+    const cached = helper.stripInputFromPayload(normal)
+    const before = structuredClone({ normal, cached })
+    const body = helper.buildCompactionRequestBody({
+      model: { ...model, id: normal.model }, input: normal.input, basePayload: cached,
+      instructions: 'You are Pi.', sessionId: 'offline-output-budget',
+    })
+    assert.equal(body.max_output_tokens, expected)
+    assert.equal(Object.hasOwn(body, 'max_output_tokens'), limit !== undefined)
+    assert.equal(body.input.at(-1).type, 'compaction_trigger')
+    assert.deepEqual(body.reasoning, normal.reasoning)
+    assert.deepEqual({ normal, cached }, before)
+  })
+}
+for (const reason of ['manual', 'threshold', 'overflow']) {
+  test(`${reason} compaction raises a cached Astra 6.3 reply budget, not the next reply budget`, async t => {
+    const h = harness(), calls = []
+    h.ctx.model = { ...model, id: 'gpt-6.3-astra' }
+    const normal = {
+      model: h.ctx.model.id, max_output_tokens: 4096, reasoning: { effort: 'high' },
+      input: [{ type: 'additional_tools', tools: [wireTool] }],
+    }
+    h.handlers.get('before_provider_request')({ payload: normal }, h.ctx)
+    t.mock.method(globalThis, 'fetch', async (_url, options) => {
+      const body = JSON.parse(options.body)
+      calls.push(body)
+      if (body.max_output_tokens < 20000) return new Response(JSON.stringify({ error: {
+        message: "'compaction_trigger' requires 'max_output_tokens' to be at least 20000 when specified.",
+        param: 'max_output_tokens', type: 'invalid_request_error',
+      } }), { status: 400 })
+      return sse()
+    })
+    const result = await h.compact(undefined, reason)
+    assert.ok(result.compaction, JSON.stringify(h.notices))
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].max_output_tokens, 20000)
+    assert.deepEqual(h.notices, [])
+    const c = result.compaction
+    h.ctx.sessionManager.appendCompaction(c.summary, c.firstKeptEntryId, c.tokensBefore, c.details, true, c.usage)
+    const next = h.handlers.get('before_provider_request')({ payload: normal }, h.ctx)
+    assert.equal(next.max_output_tokens, 4096)
+    assert.equal(normal.max_output_tokens, 4096)
+    assert.equal(next.input.filter(item => item.type === 'compaction').length, 1)
+  })
+}
 test('existing compaction hooks win with zero duplicate remote requests; reload policy resets', async () => {
   const h = harness(),
     bundled = resolve('resources/codex-compaction/index.ts')

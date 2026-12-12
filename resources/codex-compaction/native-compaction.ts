@@ -16,6 +16,7 @@ export const RETAINED_USER_TOKEN_BUDGET = 64_000;
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const MAX_REMOTE_RETRIES = 2;
 const REMOTE_COMPACTION_TIMEOUT_MS = 300_000;
+const MIN_COMPACTION_OUTPUT_TOKENS = 20_000;
 
 export type JsonObject = Record<string, unknown>;
 export type ResponseItem = JsonObject & { type?: string };
@@ -513,6 +514,11 @@ export function buildCompactionRequestBody(params: {
 			? { verbosity: previousText.verbosity }
 			: { verbosity: "low" },
 	};
+	// A normal reply's cached limit can be too small for compaction_trigger.
+	// Leave an omitted limit omitted and preserve larger explicit budgets.
+	if (typeof body.max_output_tokens === "number") {
+		body.max_output_tokens = Math.max(MIN_COMPACTION_OUTPUT_TOKENS, body.max_output_tokens);
+	}
 	if (params.tools) body.tools = params.tools;
 	else delete body.tools;
 	delete body.messages;

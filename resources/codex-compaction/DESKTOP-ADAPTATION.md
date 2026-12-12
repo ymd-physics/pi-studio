@@ -53,3 +53,36 @@ still requires retrying the affected session. This fix is included in the new lo
 Terminal continuation requires this adapter (alone) or the compatible original
 plugin; no extension is auto-installed in the user's Pi. Existing external
 compaction hooks still take precedence; this fix does not patch their transport.
+
+## Pi 1.10 / Astra 6.3: compaction output budget
+
+A reported HTTP 400 states that `compaction_trigger` requires an explicit
+`max_output_tokens` of at least **20,000**. The adapter cached a normal reply's
+payload shape, including a smaller output limit, and reused it for compaction.
+This is an inherited-budget error, not evidence that Astra 6.3 cannot compact.
+
+Only the cloned compaction body now raises an explicit numeric limit to at least
+20,000. Larger limits remain unchanged; an absent limit stays absent. The cached
+payload, subsequent normal replies, model selection, checkpoint format, retries,
+and timeouts are unchanged. Manual, threshold, and overflow share this builder.
+
+The same six-line runtime correction was applied, with a source backup, to the
+user's explicitly configured local external plugin because it owns compaction
+when installed. Studio still respects external-hook precedence; distributing
+this app does not rewrite other users' plugins or settings.
+
+Verification: the added regressions failed before the fix and passed afterward.
+The 36 bundled offline checks pass on Pi **1.10.0** and **1.5.0**; the maintained
+external plugin passes 16 checks on 1.10.0. Three Electron regressions cover both
+adapters with an actual native 2,000-token ordinary payload, the 20,000-token
+compaction floor, checkpoint persistence/reload/replay, no duplicate request,
+unchanged subsequent reply limits, and generic compaction UI/cancellation.
+Transport is intercepted and uses fake credentials; no real Codex request or
+user conversation is sent. Live confirmation requires retrying the affected
+session after reloading idle extensions or restarting Studio.
+
+Local package (version unchanged):
+`dist/local-1.3.2-compaction-output-budget/Pi-Studio-1.3.2-mac-arm64.dmg`.
+The unpacked adapter was byte-compared with the source; app version/build,
+ad-hoc signature, and DMG integrity were checked. No GitHub publication or
+installation was performed; earlier local artifacts remain unchanged.

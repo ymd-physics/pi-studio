@@ -22,13 +22,16 @@ for (const existingPlugin of [false, true])
         const token='x.'+Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'test-account'}})).toString('base64url')+'.x';
         pi.registerProvider('openai-codex', {baseUrl:'https://chatgpt.com/backend-api', api:'openai-codex-responses', apiKey:token,
           models:[{id:'offline-codex',name:'Offline Codex',reasoning:true,input:['text'],contextWindow:200000,maxTokens:2000,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}}]});
-        let count=0, cancelled=0;
+        let count=0, cancelled=0, warmed=false;
+        globalThis.WebSocket=class { constructor(){throw new Error('Offline fixture blocked WebSocket')} };
         pi.registerCommand('offline-compaction-transport', {description:'Inspect offline transport cleanup',handler:async (_args,ctx)=>ctx.ui.notify('Compaction stream cancelled: '+cancelled,'info')});
         globalThis.fetch=async (url,options)=> {
           if (String(url).startsWith('http://127.0.0.1:')) return nativeFetch(url,options);
           if (String(url)!=='https://chatgpt.com/backend-api/codex/responses') throw new Error('Offline fixture blocked network');
           const body=JSON.parse(options.body);
           if(body.input.at(-1)?.type!=='compaction_trigger') throw new Error('Expected remote compaction trigger');
+          if(body.max_output_tokens<20000) return new Response(JSON.stringify({error:{message:"'compaction_trigger' requires 'max_output_tokens' to be at least 20000 when specified.",param:'max_output_tokens',type:'invalid_request_error'}}),{status:400});
+          if(body.max_output_tokens!==20000) throw new Error('Expected a separate 20000-token compaction budget');
           if(++count>1) throw new Error('Duplicate compaction request');
           await new Promise(resolve=>setTimeout(resolve,700));
           const data='data: '+JSON.stringify({type:'response.output_item.done',item:{type:'compaction',encrypted_content:'offline-encrypted-checkpoint'}})+'\\n\\ndata: '+JSON.stringify({type:'response.completed',response:{usage:{input_tokens:6000,output_tokens:50}}})+'\\n\\n';
@@ -38,7 +41,15 @@ for (const existingPlugin of [false, true])
         pi.on('before_provider_request',(event,ctx)=> {
           if(ctx.model?.provider!=='openai-codex') return;
           const replay=event.payload.input?.filter(item=>item.type==='compaction');
+          if(!replay?.length&&!warmed){
+            warmed=true;
+            if(event.payload.max_output_tokens!==2000) throw new Error('Expected a small ordinary reply budget');
+            ctx.ui.notify('Cached ordinary reply budget: 2000','info');
+            ctx.abort();
+            return;
+          }
           if(replay?.length!==1) throw new Error('Missing or duplicated checkpoint');
+          if(event.payload.max_output_tokens!==2000) throw new Error('Compaction changed the normal reply budget');
           ctx.ui.notify('Verified native Codex checkpoint replay','info');
           ctx.abort();
         });
@@ -65,6 +76,12 @@ for (const existingPlugin of [false, true])
       await expect(page.getByRole('button', { name: 'Stop generation' })).toHaveCount(0)
       await page.getByLabel('Model', { exact: true }).selectOption('openai-codex/offline-codex')
       await expect(page.getByLabel('Model', { exact: true })).toBeEnabled()
+      // Native Pi serializes a 2000-token ordinary request; both compaction adapters
+      // cache its shape before this fixture aborts it without a real provider call.
+      await input.fill('Cache a short Codex reply')
+      await input.press('Enter')
+      await expect(page.getByText('Cached ordinary reply budget: 2000')).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Stop generation' })).toHaveCount(0)
       await input.fill('/compact')
       await input.press('Enter')
       await expect(page.locator('.compaction-notice.running')).toContainText('OpenAI Codex')

@@ -24,12 +24,14 @@ Pi Studio 把 [Pi](https://pi.dev/) 和本地终端放在同一个工作区里�
 
    装好后，在终端运行 `pi`，选择模型并完成认证，试着发一条消息。Studio 使用你本机的 Pi，不会替你安装或升级它。如果想装插件，可以先去 Pi 官网的 **Packages** 页面找一找，再按插件说明安装。
 
-2. 在本仓库的 **Releases → Assets** 下载 [`Pi-Studio-1.3.1-mac-arm64.dmg`](https://github.com/ymd-physics/pi-studio/releases/download/v1.3.1/Pi-Studio-1.3.1-mac-arm64.dmg)。`Source code` 是源码归档，不是安装包。
+   **Studio 1.3.2 建议搭配本地 Pi 1.10.0**，与我们的开发、验证版本保持一致。可运行 `pi --version`，或在「偏好设置 → 关于」查看。Pi 与 Studio 的版本号独立；Pi 的 CLI 和 SDK 应来自同一安装。其他 Pi 版本的兼容情况可能不同。
 
-3. 安装前，在 DMG 所在的目录运行以下命令，把输出的 SHA-256 与[该版本发布页](https://github.com/ymd-physics/pi-studio/releases/tag/v1.3.1)列出的值核对。如果不同，请删除这个 DMG，重新从发布页下载，不要安装。
+2. 在本仓库的 **Releases → Assets** 下载 [`Pi-Studio-1.3.2-mac-arm64.dmg`](https://github.com/ymd-physics/pi-studio/releases/download/v1.3.2/Pi-Studio-1.3.2-mac-arm64.dmg)。`Source code` 是源码归档，不是安装包。
+
+3. 安装前，在 DMG 所在的目录运行以下命令，把输出的 SHA-256 与[该版本发布页](https://github.com/ymd-physics/pi-studio/releases/tag/v1.3.2)列出的值核对。如果不同，请删除这个 DMG，重新从发布页下载，不要安装。
 
    ```sh
-   shasum -a 256 Pi-Studio-1.3.1-mac-arm64.dmg
+   shasum -a 256 Pi-Studio-1.3.2-mac-arm64.dmg
    ```
 
 4. 打开 DMG，将 **Pi Studio.app** 拖入「应用程序」（Applications），弹出磁盘映像，再从「应用程序」启动。
